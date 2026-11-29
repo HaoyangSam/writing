@@ -42,20 +42,11 @@ style/*
 styles/*
 !styles/README.md
 
-# ===== 正文：默认纳入版本管理 =====
-# 不写 workspace/ 全局忽略，所有 .md 默认备份。
-# 临时稿统一用 _scratch- 前缀；以下规则兼容现有测试文件。
-workspace/_scratch-*.md
-workspace/测试*.md
-workspace/*测试*.md
-workspace/接口验证*.md
-workspace/临时*.md
-workspace/草稿*.md
-
-# 自动历史快照：本地保留，不进入 Git，也不参与正文列表
-workspace/.history/
+# ===== 私人数据：正文、草稿、测试稿一律不进版本库 =====
+# 仓库只放产品代码。正文、历史快照、测试稿由用户自行备份，
+# 任何 workspace 下的文件都不进 Git —— 这条是死规矩，不要为了"留个底"破例。
+/workspace/
 
 # ===== 演示沙盒产物：随时可重新生成，不进版本库 =====
 /studio/.demo-manifest.json
 /studio/cards/示例·*.md
-/workspace/示例·*.md
