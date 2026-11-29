@@ -329,6 +329,30 @@ export function createFile(name: string): Promise<{ name: string }> {
   })
 }
 
+export interface RenameResult {
+  ok: boolean
+  name: string
+  previousName: string
+  unchanged: boolean
+  mtime: string
+  history: 'moved' | 'absent' | 'conflict'
+  cards: { updated: string[]; skipped: Array<{ file: string; reason: string }> }
+}
+
+/** 改名是语义动作：后端会顺带搬历史、迁移所有卡片的章节引用。 */
+export function renameFile(
+  name: string,
+  newName: string,
+  expectedMtime: string,
+  force = false,
+): Promise<RenameResult> {
+  return request<RenameResult>(`/api/files/${encodeURIComponent(name)}/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ newName, expectedMtime, force }),
+  })
+}
+
 export function listHistory(name: string): Promise<HistoryList> {
   return request<HistoryList>(`/api/files/${encodeURIComponent(name)}/history`)
 }

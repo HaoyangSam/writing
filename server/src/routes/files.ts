@@ -4,7 +4,15 @@ import { readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/prom
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import type { Stats } from 'node:fs'
 import { config } from '../config'
-import { HistoryError, createSnapshot, deleteSnapshot, listSnapshots, readSnapshot } from '../services/history'
+import { migrateChapterRefs } from '../services/chapterRefs'
+import {
+  HistoryError,
+  createSnapshot,
+  deleteSnapshot,
+  listSnapshots,
+  readSnapshot,
+  relocateHistory,
+} from '../services/history'
 
 export const filesRouter = Router()
 
@@ -217,6 +225,127 @@ filesRouter.post('/:name/restore', async (req, res, next) => {
     if (sendWriteError(res, error)) return
     next(error)
   }
+})
+
+/**
+ * 重命名正文：只搬文件，绝不重写内容。
+ *
+ * 为什么值得一个专门接口：卡片、大纲、历史目录、编辑器里打开的那个文件，
+ * 全都按「文件名」认人。改个名如果只 rename 了磁盘上的文件，别的全成死链——
+ * 而且是在用户看不见的地方慢慢腐烂。所以改名必须是一个原子的语义动作：
+ *   搬正文 → 搬历史（连同快照前缀）→ 扫描所有卡片，把 chapters 里的旧名换成新名。
+ * 卡片迁移失败不回滚正文：正文已经改好了，回滚才是更大的伤害，失败的卡记进 skipped 给作者看。
+ */
+filesRouter.post('/:name/rename', async (req, res, next) => {
+  const name = req.params.name
+  const from = resolveSafePath(name)
+
+  if (!from) {
+    res.status(400).json({ error: { code: 'INVALID_NAME', message: '文件名不合法' } })
+    return
+  }
+
+  const body = req.body as { newName?: unknown; expectedMtime?: unknown; force?: unknown } | undefined
+  const newName = typeof body?.newName === 'string' ? body.newName.trim() : ''
+  const to = resolveSafePath(newName)
+
+  if (!to) {
+    res.status(400).json({
+      error: { code: 'INVALID_NAME', message: '新文件名不合法，只允许单层 .md 文件名' },
+    })
+    return
+  }
+
+  const expectedRaw = body?.expectedMtime
+  if (typeof expectedRaw !== 'string' || !expectedRaw.trim()) {
+    res.status(400).json({ error: { code: 'EXPECTED_MTIME_REQUIRED', message: '缺少 expectedMtime，无法安全改名' } })
+    return
+  }
+  const expectedMs = Date.parse(expectedRaw.trim())
+  if (!Number.isFinite(expectedMs)) {
+    res.status(400).json({ error: { code: 'INVALID_EXPECTED_MTIME', message: 'expectedMtime 不是合法时间' } })
+    return
+  }
+  const force = body?.force === true
+
+  let before: Stats
+  try {
+    before = await stat(from)
+  } catch {
+    res.status(404).json({ error: { code: 'FILE_NOT_FOUND', message: '文件不存在，无法改名' } })
+    return
+  }
+
+  if (!force && !mtimeMatches(before, expectedMs)) {
+    res.status(409).json({
+      error: { code: 'FILE_CONFLICT', message: '文件已在别处修改，请确认是否继续改名' },
+      currentMtime: mtimeIso(before),
+    })
+    return
+  }
+
+  // 改成同一个名字＝什么也不做，不报错
+  if (newName === name) {
+    res.json({
+      ok: true,
+      name,
+      previousName: name,
+      unchanged: true,
+      mtime: mtimeIso(before),
+      history: 'absent',
+      cards: { updated: [], skipped: [] },
+    })
+    return
+  }
+
+  try {
+    await stat(to)
+    res.status(409).json({ error: { code: 'FILE_EXISTS', message: '同名文件已存在，换一个名字' } })
+    return
+  } catch {
+    // 目标不存在才继续
+  }
+
+  try {
+    await rename(from, to)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      res.status(404).json({ error: { code: 'FILE_NOT_FOUND', message: '文件不存在，无法改名' } })
+      return
+    }
+    if (sendWriteError(res, error)) return
+    next(error)
+    return
+  }
+
+  // 从这里往下都发生在 rename 之后：任何一步失败都不该把改名结果抹掉
+  const history = await relocateHistory(name, newName).catch((error) => {
+    console.warn('[history] 改名后搬迁历史目录失败，已忽略：', error)
+    return 'conflict' as const
+  })
+
+  const cards = await migrateChapterRefs(name, newName).catch((error) => {
+    console.warn('[cards] 改名后迁移章节关联失败：', error)
+    return { updated: [], skipped: [{ file: '*', reason: 'migration-failed' }] }
+  })
+
+  let mtime = mtimeIso(before)
+  try {
+    mtime = mtimeIso(await stat(to))
+  } catch {
+    // 文件刚被搬走，用改名前的 mtime 兜底
+  }
+
+  res.json({
+    ok: true,
+    name: newName,
+    previousName: name,
+    unchanged: false,
+    mtime,
+    history,
+    cards,
+  })
 })
 
 // 读取单个文件

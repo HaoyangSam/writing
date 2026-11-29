@@ -58,7 +58,7 @@ writing/
 
 | 视图 | 内容 |
 | --- | --- |
-| 文件 | `workspace/` 下的 `.md`，按修改时间倒序 |
+| 文件 | `workspace/` 下的 `.md`，按修改时间倒序；悬停行尾的 ✎ 可以就地改名（会顺带迁移卡片里的章节关联与历史目录） |
 | 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行；章节右侧的数字是「这一章挂了几张卡片」 |
 | 卡片流 | `studio/cards/` 下的人物与设定，按 role 分组，勾选后注入生成；可「只看本章」，也可一键把当前章挂到某张卡上 |
 
@@ -355,6 +355,7 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files/:name/history` | 列出该文件的历史快照，按时间倒序 |
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
+| POST | `/api/files/:name/rename` | 改名，body `{ "newName": "新名字.md", "expectedMtime": "...", "force": false }`；只搬文件不动内容，顺带搬历史目录（连快照前缀一起改）、迁移所有卡片里的 `chapters`；返回 `{ name, mtime, history, cards: { updated, skipped } }`；目标已存在 409 `FILE_EXISTS`，mtime 不匹配 409 `FILE_CONFLICT` |
 | POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张） |
 | POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards? }`；`cards` 与生成注入同一批（最多 3 张），拼在最后一条用户消息开头；帧序 `meta → delta* → (truncated) → done`，`meta` 带卡片张数 |
 
@@ -427,7 +428,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 - 正文只存在 `workspace/` 下的 `.md`，程序不维护数据库。
 - 版本历史在 `workspace/.history/`，每个文件最近 30 个快照；它被 Git 忽略，但复制 `workspace/` 时会一并带走。
 - 卡片的编辑快照在 `studio/cards/.history/<卡名>/`（每张 5 份），删掉的卡在 `studio/cards/.trash/`（最近 50 个）。两者同样被 Git 忽略；备份 `studio/` 即可带走，误删的卡直接从 `.trash/` 挪回去。
-- 卡片与章节的关联写在卡片自己的 front-matter 里，不是一份单独的索引——拷贝一张 `.md` 出去，关联跟着走。反过来说：**以后若做正文重命名功能，必须同时迁移所有卡片里的 `chapters`**，否则关联会静默腐烂。
+- 卡片与章节的关联写在卡片自己的 front-matter 里，不是一份单独的索引——拷贝一张 `.md` 出去，关联跟着走。所以**在本工作台里给正文改名**（文件视图悬停 → ✎）会自动把 `chapters` 里的旧文件名换成新的，历史目录也跟着搬；但**在资源管理器里直接改名**，系统不会知道，卡片上的引用就会变成死链（界面上显示「已失效」，可以手动删）。
 - 备份：复制整个 `workspace/` 与 `studio/` 目录即可；配置另存 `server/.env`。
 - `node_modules/` 与 `web/dist/` 不需要备份，可由 `npm install` 和 `npm run build` 重建。
 

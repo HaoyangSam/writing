@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { config } from '../config'
 
@@ -253,9 +253,57 @@ export async function deleteSnapshot(name: string, snapshot: string): Promise<vo
   }
 }
 
+/**
+ * 正文改名的附属动作：历史目录跟着搬。
+ *
+ * 快照文件名里带的是旧文件名（`旧名_时间戳.md`），所以目录搬过去还不够，
+ * 目录里每个快照的前缀也得一起换，否则校验会认定它们不属于新文件、一份都列不出来。
+ * 目标目录已存在时不动——两段历史搅在一起比留一段孤儿历史更糟。
+ */
+export async function relocateHistory(
+  from: string,
+  to: string,
+): Promise<'moved' | 'absent' | 'conflict'> {
+  const fromDir = historyDirFor(from)
+  const toDir = historyDirFor(to)
+
+  try {
+    const info = await stat(fromDir)
+    if (!info.isDirectory()) return 'absent'
+  } catch {
+    return 'absent'
+  }
+
+  try {
+    await stat(toDir)
+    return 'conflict'
+  } catch {
+    // 目标不存在才继续
+  }
+
+  try {
+    await rename(fromDir, toDir)
+  } catch {
+    return 'conflict'
+  }
+
+  const oldStem = from.slice(0, -3)
+  const newStem = to.slice(0, -3)
+  const entries = await readdir(toDir).catch(() => [] as string[])
+
+  for (const entry of entries) {
+    if (!entry.startsWith(`${oldStem}_`) || !entry.toLowerCase().endsWith('.md')) continue
+    const target = `${newStem}_${entry.slice(oldStem.length + 1)}`
+    await rename(resolve(toDir, entry), resolve(toDir, target)).catch((error) => {
+      console.warn(`[history] 重命名快照失败：${entry}`, error)
+    })
+  }
+
+  return 'moved'
+}
+
 /** 列出某个文件的历史快照，最新的在前。 */
-export async function listSnapshots(name: string): Promise<HistoryEntry[]> {
-  const snapshots = await collectSnapshots(name)
+export async function listSnapshots(name: string): Promise<HistoryEntry[]> {  const snapshots = await collectSnapshots(name)
   return snapshots.map(({ snapshot, size, mtime }) => ({ snapshot, size, mtime }))
 }
 

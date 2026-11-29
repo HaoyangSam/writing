@@ -145,8 +145,13 @@ function readChapters(inline: string | undefined, block: string[] | undefined): 
   return dedupeChapters(merged)
 }
 
-function firstMeaningfulLine(body: string): string {
-  for (const line of body.split('\n')) {
+/** 从原始文本里只取章节引用，给迁移用：不关心其他字段，也不重写它们。 */
+export function parseChapterRefs(raw: string): string[] {
+  const { data, lists } = splitFrontMatter(raw)
+  return readChapters(data.chapters, lists.chapters)
+}
+
+function firstMeaningfulLine(body: string): string {  for (const line of body.split('\n')) {
     const trimmed = line.replace(/^#+\s*/, '').trim()
     if (trimmed) return trimmed
   }

@@ -159,7 +159,7 @@ export default function App() {
     }
   }, [])
 
-  const refreshCards = useCallback(async (): Promise<void> => {
+  const refreshCards = useCallback(async (): Promise<api.CardRecord[]> => {
     setCardsLoading(true)
     setCardsError(null)
     try {
@@ -168,8 +168,10 @@ export default function App() {
       // 卡片被外部删掉时，勾选里不能留下幽灵
       const alive = new Set(data.cards.map((card) => card.file))
       setPickedCards((prev) => prev.filter((file) => alive.has(file)))
+      return data.cards
     } catch (error) {
       setCardsError(error instanceof Error ? error.message : '读取卡片失败')
+      return []
     } finally {
       setCardsLoading(false)
     }
@@ -470,6 +472,94 @@ export default function App() {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '新建失败' })
     }
   }, [dirty, generating, cancelGenerationForNavigation, refreshFiles, loadFile])
+
+  /**
+   * 正文改名。
+   *
+   * 改名不是「换个显示名」——卡片、大纲、历史、编辑器里打开的那个文件全靠文件名认人。
+   * 所以这里只负责把请求发出去，真正的迁移在后端一次做完：
+   * 搬正文、搬历史（连快照前缀）、扫所有卡片把 chapters 里的旧名换掉。
+   *
+   * 本文件有未保存修改时直接拒绝：改名后 documentKey 会变，CodeMirror 会重建文档，
+   * 撤销栈跟着清空。为一次改名丢掉撤销记录不划算，先保存再来。
+   */
+  const renameFile = useCallback(
+    async (from: string, to: string): Promise<boolean> => {
+      if (savingRef.current) return false
+      if (from === activeFileRef.current && dirty) {
+        setBanner({ type: 'warn', text: '当前文件有未保存的修改，先保存再改名' })
+        return false
+      }
+
+      const meta = files.find((item) => item.name === from)
+      if (!meta) {
+        setBanner({ type: 'error', text: '文件列表已过期，刷新后再试' })
+        return false
+      }
+
+      try {
+        let result: api.RenameResult
+        try {
+          result = await api.renameFile(from, to, meta.mtime)
+        } catch (error) {
+          // 只改了名、没动内容，冲突时问一句就能继续
+          if (error instanceof api.ApiError && error.code === 'FILE_CONFLICT') {
+            if (!window.confirm('这个文件刚在别处改过（内容不会受影响）。仍然改名吗？')) return false
+            result = await api.renameFile(from, to, meta.mtime, true)
+          } else {
+            throw error
+          }
+        }
+
+        if (result.unchanged) return true
+
+        if (activeFileRef.current === from) {
+          await loadFile(result.name)
+        }
+
+        // 界面里所有拿文件名当键的地方一起换，不留指向旧名字的幽灵
+        setCardsFilter((prev) => (prev === from ? result.name : prev))
+        setChapterHints((prev) => {
+          if (!(from in prev)) return prev
+          const { [from]: moved, ...rest } = prev
+          return { ...rest, [result.name]: moved }
+        })
+
+        const list = await refreshCards()
+        // 卡片编辑器开着的那张，章节可能刚被迁移过，换个新记录给它
+        setCardEditor((prev) =>
+          prev && prev !== 'create' ? list.find((card) => card.file === prev.file) ?? prev : prev,
+        )
+
+        await refreshFiles()
+        void refreshOutline()
+
+        const updated = result.cards.updated.length
+        const skipped = result.cards.skipped.length
+        setStatus(
+          `已改名：${from} → ${result.name}${updated > 0 ? `，同步 ${updated} 张卡片的关联` : ''}`,
+        )
+
+        if (skipped > 0) {
+          setBanner({
+            type: 'warn',
+            text: `${skipped} 张卡片没迁成功（可能刚被改过），在那张卡上手动改一下章节`,
+          })
+        } else if (result.history === 'conflict') {
+          setBanner({
+            type: 'warn',
+            text: '历史版本留在了旧文件名下（新名字已经有历史目录），没敢合并',
+          })
+        }
+
+        return true
+      } catch (error) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '改名失败' })
+        return false
+      }
+    },
+    [dirty, files, loadFile, refreshCards, refreshFiles, refreshOutline],
+  )
 
   const selectedCards = useMemo(
     () =>
@@ -1294,6 +1384,7 @@ export default function App() {
           filesLoading={saving}
           onSelect={handleSelect}
           onCreate={() => void createFile()}
+          onRenameFile={renameFile}
           outline={outline}
           outlineLoading={outlineLoading}
           outlineError={outlineError}

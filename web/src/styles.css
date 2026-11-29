@@ -292,6 +292,62 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 文件行：主体是按钮，改名是浮在右上角的小图标，悬停才出现 */
+.file-row {
+  position: relative;
+  margin-bottom: 2px;
+}
+
+.file-row .file-item {
+  margin-bottom: 0;
+  padding-right: 28px;
+}
+
+.file-row:hover .file-item {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.file-rename {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.file-row:hover .file-rename,
+.file-rename:focus-visible {
+  opacity: 1;
+}
+
+.file-rename:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.file-rename-input {
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  outline: none;
+}
+
 /* ---------- 编辑器 ---------- */
 .editor-wrap {
   flex: 1;

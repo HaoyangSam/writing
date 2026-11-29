@@ -14,6 +14,8 @@ interface SidebarProps {
   filesLoading: boolean
   onSelect: (name: string) => void
   onCreate: () => void
+  /** 正文改名：父级会顺带迁移所有卡片的章节关联 */
+  onRenameFile: (from: string, to: string) => Promise<boolean>
 
   outline: OutlineChapter[]
   outlineLoading: boolean
@@ -88,6 +90,7 @@ export function Sidebar(props: SidebarProps) {
             loading={props.filesLoading}
             onSelect={props.onSelect}
             onCreate={props.onCreate}
+            onRename={props.onRenameFile}
           />
         </div>
 
