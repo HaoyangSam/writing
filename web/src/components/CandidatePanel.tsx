@@ -8,7 +8,9 @@ interface CandidatePanelProps {
   candidate: string
   generating: boolean
   error: string | null
+  truncated: boolean
   hasApiKey: boolean | null
+  busy: boolean
   canAccept: boolean
   onGenerate: () => void
   onStop: () => void
@@ -24,7 +26,9 @@ export function CandidatePanel({
   candidate,
   generating,
   error,
+  truncated,
   hasApiKey,
+  busy,
   canAccept,
   onGenerate,
   onStop,
@@ -67,7 +71,7 @@ export function CandidatePanel({
           <button
             className="btn primary"
             onClick={onGenerate}
-            disabled={!hasSelection || hasApiKey === false}
+            disabled={!hasSelection || hasApiKey === false || busy}
           >
             生成
           </button>
@@ -78,6 +82,11 @@ export function CandidatePanel({
         <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
       )}
       {error && <div className="alert error">{error}</div>}
+      {truncated && (
+        <div className="alert error">
+          生成中断：模型达到长度上限，候选内容可能不完整。可检查后接受，或重新生成。
+        </div>
+      )}
 
       <div className="candidate-body" ref={scrollRef}>
         {candidate ? (

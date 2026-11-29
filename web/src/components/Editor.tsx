@@ -14,6 +14,8 @@ export interface SelectionInfo {
 
 export interface EditorHandle {
   replaceRange: (from: number, to: number, insert: string) => string | null
+  replaceRangeSilently: (from: number, to: number, insert: string) => string | null
+  replaceAll: (content: string) => void
   focus: () => void
 }
 
@@ -168,6 +170,39 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           selection: { anchor: safeFrom + insert.length },
         })
         return view.state.doc.toString()
+      },
+      replaceRangeSilently(from, to, insert) {
+        const view = viewRef.current
+        if (!view) return null
+        const length = view.state.doc.length
+        const safeFrom = Math.max(0, Math.min(from, length))
+        const safeTo = Math.max(safeFrom, Math.min(to, length))
+
+        // 接受写入成功后由程序替换，不应触发 onChange 被误判成用户编辑。
+        applyingRef.current = true
+        try {
+          view.dispatch({
+            changes: { from: safeFrom, to: safeTo, insert },
+            selection: { anchor: safeFrom + insert.length },
+          })
+        } finally {
+          applyingRef.current = false
+        }
+        return view.state.doc.toString()
+      },
+      replaceAll(content) {
+        const view = viewRef.current
+        if (!view) return
+        // 历史恢复是程序化替换，不能让它触发 onChange 被误判成用户编辑。
+        applyingRef.current = true
+        try {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: content },
+            selection: { anchor: 0 },
+          })
+        } finally {
+          applyingRef.current = false
+        }
       },
       focus() {
         viewRef.current?.focus()

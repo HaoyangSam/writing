@@ -24,6 +24,22 @@ export interface FileContent {
   mtime: string
 }
 
+export interface HistoryEntry {
+  snapshot: string
+  size: number
+  mtime: string
+}
+
+export interface HistoryList {
+  name: string
+  snapshots: HistoryEntry[]
+}
+
+export interface HistoryContent extends HistoryEntry {
+  name: string
+  content: string
+}
+
 export interface HealthInfo {
   ok: boolean
   model: string
@@ -40,6 +56,7 @@ export interface GenerateInput {
 
 export type StreamEvent =
   | { type: 'delta'; text: string }
+  | { type: 'truncated' }
   | { type: 'done' }
   | { type: 'error'; code?: string; message?: string }
 
@@ -79,12 +96,17 @@ export function readFile(name: string): Promise<FileContent> {
 export function writeFile(
   name: string,
   content: string,
-): Promise<{ ok: boolean; name: string; mtime: string }> {
-  return request<{ ok: boolean; name: string; mtime: string }>(`/api/files/${encodeURIComponent(name)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ content }),
-  })
+  expectedMtime: string,
+  force = false,
+): Promise<{ ok: boolean; name: string; mtime: string; snapshot?: string }> {
+  return request<{ ok: boolean; name: string; mtime: string; snapshot?: string }>(
+    `/api/files/${encodeURIComponent(name)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ content, expectedMtime, force }),
+    },
+  )
 }
 
 export function createFile(name: string): Promise<{ name: string }> {
@@ -92,6 +114,41 @@ export function createFile(name: string): Promise<{ name: string }> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({ name }),
+  })
+}
+
+export function listHistory(name: string): Promise<HistoryList> {
+  return request<HistoryList>(`/api/files/${encodeURIComponent(name)}/history`)
+}
+
+export function readHistory(name: string, snapshot: string): Promise<HistoryContent> {
+  return request<HistoryContent>(
+    `/api/files/${encodeURIComponent(name)}/history/${encodeURIComponent(snapshot)}`,
+  )
+}
+
+export function restoreFile(
+  name: string,
+  snapshot: string,
+): Promise<{
+  ok: boolean
+  name: string
+  restoredFrom: string
+  backup: string
+  size: number
+  mtime: string
+}> {
+  return request<{
+    ok: boolean
+    name: string
+    restoredFrom: string
+    backup: string
+    size: number
+    mtime: string
+  }>(`/api/files/${encodeURIComponent(name)}/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ snapshot }),
   })
 }
 

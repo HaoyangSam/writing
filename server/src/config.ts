@@ -40,6 +40,8 @@ export const config = {
   port: readPort(process.env.SERVER_PORT, 8787),
   projectRoot,
   workspaceDir,
+  // 正文历史快照目录，跟随 workspace 配置；默认 <projectRoot>/workspace/.history。
+  historyDir: resolve(workspaceDir, '.history'),
   webDistDir: resolve(projectRoot, 'web', 'dist'),
   deepseek: {
     apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',

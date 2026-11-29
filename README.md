@@ -2,7 +2,7 @@
 
 本地优先的全品类 AI 写作工作台。正文是 `workspace/` 下的纯 Markdown 文件，AI 只产出候选内容，必须人工点「接受并写入」才会落盘。
 
-当前是 V3.0 的第一个可运行切片（First Slice），只跑通一条最小链路：选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回。风格 Skill、长上下文记忆、防抄袭检测都还没有做。
+当前已跑通选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回，并接入风格提取/注入与版本历史；长上下文记忆、防抄袭检测还没有做。
 
 ## 技术栈
 
@@ -25,15 +25,16 @@ writing/
 │  └─ src/
 │     ├─ config.ts            # 环境变量解析、路径推导、回环绑定
 │     ├─ index.ts             # Express 启动、静态托管、全局错误处理
-│     ├─ routes/files.ts      # 文件列表/读取/新建/写回，唯一落盘入口
+│     ├─ routes/files.ts      # 文件列表/读取/新建/写回，唯一正文落盘入口
 │     ├─ routes/ai.ts         # SSE 生成流，不含任何 fs 写能力
+│     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
 │     └─ services/deepseek.ts # SDK 封装、提示词拼装、错误归一化
 ├─ web/
 │  ├─ vite.config.ts          # dev 代理，生产由后端同源托管
 │  └─ src/
-│     ├─ App.tsx              # 三栏布局、生成/接受状态机
+│     ├─ App.tsx              # 三栏布局、生成/接受状态机、历史恢复
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # FileList / Editor / CandidatePanel
+│     └─ components/          # FileList / Editor / CandidatePanel / HistoryPanel
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
@@ -162,6 +163,36 @@ System Prompt 分四层，权重从高到低：基础约束 → 四维重构法�
 
 `style/baseline.json` 只保留平均句长与对白比例两个锚点，用于未来的防漂移测试，不参与写作指导。
 
+## 版本历史与并发防护
+
+每次 `PUT /api/files/:name` 覆盖正文前，后端先把旧文件复制到：
+
+```text
+workspace/.history/<完整文件名>/
+  文件名_YYYYMMDD_HHmmss.md
+```
+
+- 每个文件保留最近 30 个快照，超出后按时间清理最旧的。
+- 同一秒内连续保存发生重名时，追加 `_01`、`_02`，不会互相覆盖。
+- 快照创建失败会中止本次覆盖并返回 `SNAPSHOT_FAILED`，绝不无备份写盘。
+- 恢复历史版本时，先把当前磁盘文件再快照一次，再用快照内容原子覆盖；恢复失败不会破坏当前正文。
+- 恢复接口不会直接返回正文，预览走独立读取接口；快照名和路径都做白名单与逃逸校验。
+- `.history/` 已被 `.gitignore` 忽略；`GET /api/files` 只返回顶层 `.md` 文件，所以历史目录不会出现在左栏。
+- 前端中间编辑器顶部有「历史版本」按钮。抽屉列出时间与大小，点条目打开只读预览；当前编辑器有未保存修改时，「恢复到此版本」会禁用并提示先 `Ctrl+S`。保存本身也会先产生快照，因此不会丢失手头最新内容。
+
+写盘并发保护：
+
+- `PUT` 必须携带读取时拿到的 `expectedMtime`。磁盘 mtime 不匹配时返回 `409 FILE_CONFLICT`，前端弹窗确认后才用同一接口的 `force: true` 重试。
+- 读写响应统一返回 `toISOString()` 的毫秒级 mtime；服务端比较时允许小于 1ms 的误差，兼容 Windows 文件系统的亚毫秒截断，避免正常保存误报冲突。
+- 前端 `editVersion` 每次输入自增。保存请求返回后只有版本号未变才清除「未保存」；保存期间继续输入会保持 dirty。
+- 「接受并写入」严格先写盘、成功后再更新编辑器；写盘失败时编辑器和候选区保持原样，可直接重试。
+- 生成中切换文件或新建会中止 SSE 请求并清空候选区；生成期间禁止恢复历史；有未保存修改时关闭页面会被浏览器拦截。
+
+流式生成边界：
+
+- 后端检查 DeepSeek `finish_reason`。若为 `length`，在流末追加 `{ "type": "truncated" }`，前端右栏标红提示「生成中断」，仍允许检查后接受。
+- 连续 60 秒没有收到任何文本增量时，后端主动断开并发送 `TIMEOUT` 错误帧，避免请求无限悬挂。
+
 ## 核心验收清单
 
 - [ ] `node -v` 输出 ≥ 20；`npm install` 无 `gyp ERR`，退出码 0
@@ -181,6 +212,20 @@ System Prompt 分四层，权重从高到低：基础约束 → 四维重构法�
 - [ ] 临时把 `style` 目录改名后，`/api/style` 返回 `enabled: false`，生成仍能正常流式完成
 - [ ] 浏览器 DevTools 的 Network 面板中，生成请求体不含 `sk-`，只有选区、上下文与指令
 - [ ] `Get-NetTCPConnection -LocalPort 8787 -State Listen` 的 `LocalAddress` 为 `127.0.0.1`
+- [ ] 连续保存 3 次后，`workspace/.history/<文件名>/` 出现 3 个快照，且内容依次对应上一次的磁盘版本
+- [ ] 连续保存 31 次后只剩最近 30 个快照，最旧的被清理
+- [ ] 点「恢复到此版本」后正文变成快照内容，同时历史目录新增一份恢复前备份
+- [ ] 编辑器有未保存修改时，「恢复到此版本」按钮禁用并提示先 `Ctrl+S`
+- [ ] 在另一个编辑器/脚本改动同一文件后，网页端保存弹出「文件已在别处修改，是否强行覆盖」；取消则正文不变，确认后落盘
+- [ ] `PUT` 不带 `expectedMtime` 返回 400 `EXPECTED_MTIME_REQUIRED`；带过期 mtime 返回 409 `FILE_CONFLICT`
+- [ ] 快速连续输入并在保存请求未返回时继续打字，保存完成后仍显示「未保存」
+- [ ] 生成中切换到另一文件或新建，SSE 被中止且右栏候选清空，不串到新文件
+- [ ] 有未保存修改时刷新/关闭页面，浏览器出现离开确认
+- [ ] 新建 `CON.md`、`COM1.md`、`CON.foo.md` 均返回 400 `INVALID_NAME`；`CONSOLE.md` 正常
+- [ ] 生成结果被模型截断时，右栏出现「生成中断」红色提示，候选仍可接受
+- [ ] 后端连续 60 秒无增量时，生成以 `TIMEOUT` 错误结束，而不是无限等待
+- [ ] `GET /api/files` 与左栏都不出现 `.history` 里的文件
+- [ ] 请求 `/api/files/..%2F..%2Fpackage.json/history` 返回 400，伪造快照名返回 400
 
 ## 接口约定
 
@@ -191,7 +236,10 @@ System Prompt 分四层，权重从高到低：基础约束 → 四维重构法�
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
 | POST | `/api/files` | 新建空白文档，body `{ "name": "标题.md" }` |
 | GET | `/api/files/:name` | 读取，返回 `{ name, content, mtime }` |
-| PUT | `/api/files/:name` | 整体覆盖写，body `{ "content": "..." }`，唯一落盘入口 |
+| PUT | `/api/files/:name` | 整体覆盖写，body `{ "content": "...", "expectedMtime": "...", "force": false }`；`expectedMtime` 必填，mtime 不匹配返回 409 `FILE_CONFLICT`，`force: true` 才强制覆盖；覆盖前自动快照，成功响应含本次 `snapshot`，唯一正文写入口 |
+| GET | `/api/files/:name/history` | 列出该文件的历史快照，按时间倒序 |
+| GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
+| POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
 | POST | `/api/ai/generate` | SSE 流式生成，body `{ selection, before, after, instruction, file }` |
 
 SSE 帧格式：
@@ -199,45 +247,56 @@ SSE 帧格式：
 ```text
 data: {"type":"delta","text":"阳"}
 
+data: {"type":"truncated"}
+
 data: {"type":"done"}
 
 data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 ```
 
-`delta` 的分块粒度不固定，前端必须做纯字符串拼接，不能插入空格或换行。服务端每 15 秒发一次 `: ping` 注释帧保活，前端解析时忽略非 `data:` 行。
+`delta` 的分块粒度不固定，前端必须做纯字符串拼接，不能插入空格或换行。服务端每 15 秒发一次 `: ping` 注释帧保活，前端解析时忽略非 `data:` 行。`truncated` 表示模型达到长度上限，候选内容可能不完整；它通常出现在 `done` 之前。
 
 常见错误码：
 
 | 错误码 | HTTP / 通道 | 含义 |
 | --- | --- | --- |
 | `NO_API_KEY` | 503 | 后端未读到 Key |
-| `INVALID_NAME` | 400 | 文件名不合法或试图越出 `workspace/` |
+| `INVALID_NAME` | 400 | 文件名不合法、Windows 保留名或试图越出 `workspace/` |
+| `EXPECTED_MTIME_REQUIRED` | 400 | PUT 缺少 `expectedMtime` |
+| `INVALID_EXPECTED_MTIME` | 400 | `expectedMtime` 不是合法时间 |
 | `EMPTY_SELECTION` | 400 | 选区为空 |
 | `SELECTION_TOO_LARGE` | 413 | 选区超过 20000 字符 |
 | `CONTENT_TOO_LARGE` | 413 | 正文超过 5MB |
 | `FILE_NOT_FOUND` | 404 | 文件不存在 |
 | `FILE_EXISTS` | 409 | 新建时同名文件已存在 |
+| `FILE_CONFLICT` | 409 | PUT 的 `expectedMtime` 与磁盘当前 mtime 不一致，确认后才允许 `force: true` |
 | `FILE_LOCKED` | 423 | 文件被其他程序占用 |
+| `INVALID_SNAPSHOT` | 400 | 历史快照名不合法、不属于当前文件或试图越出历史目录 |
+| `SNAPSHOT_NOT_FOUND` | 404 | 指定的历史快照不存在 |
+| `SNAPSHOT_FAILED` | 500 | 覆盖前无法创建历史快照，本次写入已中止 |
+| `HISTORY_UNAVAILABLE` | 500 | 历史目录不可读 |
 | `AUTH_FAILED` | SSE `error` | Key 无效 |
 | `INSUFFICIENT_BALANCE` | SSE `error` | 账户余额不足 |
 | `RATE_LIMITED` | SSE `error` | 触发限流 |
 | `NETWORK_ERROR` | SSE `error` | 上游网络异常 |
+| `TIMEOUT` | SSE `error` | 连续 60 秒没有收到任何文本增量，后端主动断开 |
 
 ## 设计红线
 
 这六条是架构约束，不是建议。后续改动不得破坏：
 
-1. **AI 不碰写盘。** `routes/ai.ts` 与 `services/deepseek.ts` 不 import 任何 `fs` 写函数；全项目只有 `PUT /api/files/:name` 能落盘，且只由前端「接受」按钮触发。
+1. **AI 不碰写盘。** `routes/ai.ts` 与 `services/deepseek.ts` 不 import 任何 `fs` 写函数；正文写盘只集中在 `routes/files.ts`，`PUT` 与 `restore` 覆盖前都必须先成功创建快照，AI 侧没有任何落盘能力。
 2. **只绑回环。** `config.host` 写死 `127.0.0.1`，不提供环境变量覆盖入口；未启用 CORS，避免任意网页调用本地接口。
 3. **不自动保存。** 除「接受并写入」和手动 `Ctrl+S` 外，没有任何隐式写盘路径；关闭页面前请自行保存。
-4. **文件名白名单。** 只接受 `workspace/` 下单层 `.md`；含路径分隔符、盘符、`..` 的一律 400，且 `resolve` 后再做一次相对路径逃逸检查。
+4. **文件名白名单。** 只接受 `workspace/` 下单层 `.md`；含路径分隔符、盘符、`..`、Windows 保留名（`CON`、`PRN`、`AUX`、`NUL`、`COM1-9`、`LPT1-9`）的一律 400，且 `resolve` 后再做一次相对路径逃逸检查。
 5. **不伪造风格数据。** `style/` 下的分析、示例与锚点必须由 `scripts/call-ai-extract.cjs` / `scripts/analyze-style.cjs` 从真实原文生成，不得手写、编造；示例必须经原文逐字对齐校验后才可注入。
 6. **不做系统级安装。** 不装 Rust、MSVC、Android SDK 或全局 npm 包；不运行 `cargo`、`node-gyp`、`cmake`。依赖需要编译就换方案。
 
 ## 数据与备份
 
-- 正文只存在 `workspace/` 下的 `.md`，程序不维护数据库，也没有隐藏副本。
-- 备份：复制 `workspace/` 目录即可；配置另存 `server/.env`。
+- 正文只存在 `workspace/` 下的 `.md`，程序不维护数据库。
+- 版本历史在 `workspace/.history/`，每个文件最近 30 个快照；它被 Git 忽略，但复制 `workspace/` 时会一并带走。
+- 备份：复制整个 `workspace/` 目录即可；配置另存 `server/.env`。
 - `node_modules/` 与 `web/dist/` 不需要备份，可由 `npm install` 和 `npm run build` 重建。
 
 ## 故障排查
@@ -272,7 +331,7 @@ Key 无效或账户余额不足，分别对应 `AUTH_FAILED` / `INSUFFICIENT_BAL
 - 风格 Skill 的样本提取、存储与注入
 - 长上下文记忆、分块索引与检索
 - 防抄袭、相似度检测、引用溯源
-- 多标签页、全文搜索、版本历史与差异对比
+- 多标签页、全文搜索、历史版本差异对比
 - 崩溃后的草稿恢复
 - Tauri / Electron 打包与安装包分发
 

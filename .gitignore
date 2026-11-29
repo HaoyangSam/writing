@@ -51,3 +51,6 @@ workspace/*测试*.md
 workspace/接口验证*.md
 workspace/临时*.md
 workspace/草稿*.md
+
+# 自动历史快照：本地保留，不进入 Git，也不参与正文列表
+workspace/.history/

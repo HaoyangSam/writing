@@ -148,30 +148,83 @@ function buildMessages(params: GenerateParams) {
 }
 
 /**
- * 流式吐出增量文本。本模块不接触任何文件系统写操作，
- * 生成结果只回到路由层，再由路由写成 SSE 帧。
+ * 流式产出：delta 为增量文本；truncated 表示模型因 finish_reason=length 被截断。
+ * 本模块不接触任何文件系统写操作。
  */
+export type StreamChunk = { type: 'delta'; text: string } | { type: 'truncated' }
+
+const STREAM_IDLE_TIMEOUT_MS = 60_000
+const STREAM_TIMEOUT_MESSAGE = '60 秒内未收到任何增量数据，生成已中断'
+
 export async function* streamRewrite(
   params: GenerateParams,
   signal?: AbortSignal,
-): AsyncGenerator<string, void, unknown> {
+): AsyncGenerator<StreamChunk, void, unknown> {
   const openai = getClient()
+  const controller = new AbortController()
+  let timedOut = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+
+  // 每收到一次增量就重新计时；空 chunk 不算增量，避免上游 keep-alive 拖延超时。
+  const armIdleTimer = () => {
+    clearIdleTimer()
+    idleTimer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, STREAM_IDLE_TIMEOUT_MS)
+  }
+
+  const onOuterAbort = () => controller.abort()
+  if (signal?.aborted) controller.abort()
+  else signal?.addEventListener('abort', onOuterAbort, { once: true })
 
   try {
-    const stream = await openai.chat.completions.create(
-      {
-        model: config.deepseek.model,
-        messages: buildMessages(params),
-        stream: true,
-      },
-      { signal },
-    )
+    armIdleTimer()
 
-    for await (const chunk of stream) {
-      const text = chunk.choices?.[0]?.delta?.content
-      if (text) yield text
+    let truncated = false
+    try {
+      const stream = await openai.chat.completions.create(
+        {
+          model: config.deepseek.model,
+          messages: buildMessages(params),
+          stream: true,
+        },
+        { signal: controller.signal },
+      )
+
+      for await (const chunk of stream) {
+        const choice = chunk.choices?.[0]
+        const text = choice?.delta?.content
+
+        if (text) {
+          // 挂起等待消费者期间不应继续计时，恢复后再为下一次上游等待重新计时。
+          clearIdleTimer()
+          yield { type: 'delta', text }
+          armIdleTimer()
+        }
+
+        if (choice?.finish_reason === 'length') {
+          truncated = true
+        }
+      }
+    } catch (error) {
+      if (timedOut) throw new DeepseekError(STREAM_TIMEOUT_MESSAGE, 'TIMEOUT')
+      throw normalizeError(error)
     }
-  } catch (error) {
-    throw normalizeError(error)
+
+    if (truncated) {
+      yield { type: 'truncated' }
+    }
+  } finally {
+    clearIdleTimer()
+    signal?.removeEventListener('abort', onOuterAbort)
+    if (!controller.signal.aborted) controller.abort()
   }
 }

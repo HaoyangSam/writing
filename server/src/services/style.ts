@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { relative } from 'node:path'
 import { config } from '../config'
 
@@ -17,22 +17,33 @@ const HEADER = [
   '绝对禁止复用其中的人名、专有名词、地名、情节与完整原句；不得把示例段落直接写入输出。',
 ].join('\n')
 
-interface Snapshot {
+interface StyleMeta {
   path: string
-  text: string
   mtimeMs: number
   size: number
 }
 
-/** 读取单个风格文件；不存在、为空、不可读都返回 null，不抛错。 */
-function snapshot(file: string): Snapshot | null {
+interface StyleSnapshot extends StyleMeta {
+  text: string
+}
+
+/** 只做 stat，不读正文；缓存命中时正文完全不会被读取。 */
+function statStyle(file: string): StyleMeta | null {
   try {
-    if (!existsSync(file)) return null
     const st = statSync(file)
     if (!st.isFile() || st.size === 0) return null
-    const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '').trim()
+    return { path: file, mtimeMs: st.mtimeMs, size: st.size }
+  } catch {
+    return null
+  }
+}
+
+/** 缓存未命中时才读取正文；不存在、为空、不可读都返回 null，不抛错。 */
+function readStyle(meta: StyleMeta): StyleSnapshot | null {
+  try {
+    const text = readFileSync(meta.path, 'utf8').replace(/^\uFEFF/, '').trim()
     if (!text) return null
-    return { path: file, text, mtimeMs: st.mtimeMs, size: st.size }
+    return { ...meta, text }
   } catch {
     return null
   }
@@ -56,24 +67,29 @@ let cache: { key: string; value: StyleContext | null } | null = null
 
 /**
  * 读取风格上下文。优先级：workspace/style.md（人工覆盖）> style/style.md + style/examples.md。
- * 按 mtime + size 缓存，编辑文件后无需重启。
+ * 每次调用只 stat 三个文件取得 mtime + size；key 命中直接返回缓存，不读取正文。
  * 任何异常都静默返回 null，生成接口继续使用基础提示词。
  */
 export function getStyleContext(): StyleContext | null {
   try {
-    const manual = snapshot(config.style.manualFile)
-    const summary = snapshot(config.style.summaryFile)
-    const examples = snapshot(config.style.examplesFile)
+    const manualMeta = statStyle(config.style.manualFile)
+    const summaryMeta = statStyle(config.style.summaryFile)
+    const examplesMeta = statStyle(config.style.examplesFile)
     const maxChars = config.style.maxChars
 
-    const key = [
-      manual ? `${manual.mtimeMs}:${manual.size}` : '-',
-      summary ? `${summary.mtimeMs}:${summary.size}` : '-',
-      examples ? `${examples.mtimeMs}:${examples.size}` : '-',
-      maxChars,
-    ].join('|')
+    const keyOf = (meta: StyleMeta | null) => (meta ? `${meta.mtimeMs}:${meta.size}` : '-')
+    const key = [keyOf(manualMeta), keyOf(summaryMeta), keyOf(examplesMeta), maxChars].join('|')
 
     if (cache && cache.key === key) return cache.value
+
+    if (!manualMeta && !summaryMeta && !examplesMeta) {
+      cache = { key, value: null }
+      return null
+    }
+
+    const manual = manualMeta ? readStyle(manualMeta) : null
+    const summary = summaryMeta ? readStyle(summaryMeta) : null
+    const examples = examplesMeta ? readStyle(examplesMeta) : null
 
     if (!manual && !summary && !examples) {
       cache = { key, value: null }

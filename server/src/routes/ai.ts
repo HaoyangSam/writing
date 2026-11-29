@@ -63,8 +63,12 @@ aiRouter.post('/generate', async (req, res) => {
   }, HEARTBEAT_MS)
 
   try {
-    for await (const delta of streamRewrite({ selection, before, after, instruction, file }, controller.signal)) {
-      send({ type: 'delta', text: delta })
+    for await (const chunk of streamRewrite({ selection, before, after, instruction, file }, controller.signal)) {
+      if (chunk.type === 'delta') {
+        send({ type: 'delta', text: chunk.text })
+      } else if (chunk.type === 'truncated') {
+        send({ type: 'truncated' })
+      }
     }
     send({ type: 'done' })
   } catch (error) {

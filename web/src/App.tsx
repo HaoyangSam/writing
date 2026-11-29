@@ -3,6 +3,7 @@ import * as api from './api/client'
 import { CandidatePanel } from './components/CandidatePanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
 import { FileList } from './components/FileList'
+import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
 
 interface Snapshot {
   from: number
@@ -18,20 +19,38 @@ export default function App() {
   const [doc, setDoc] = useState('')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [accepting, setAccepting] = useState(false)
   const [selection, setSelection] = useState<SelectionInfo | null>(null)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [instruction, setInstruction] = useState('')
   const [candidate, setCandidate] = useState('')
   const [generating, setGenerating] = useState(false)
   const [candidateError, setCandidateError] = useState<string | null>(null)
+  const [truncated, setTruncated] = useState(false)
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null)
   const [status, setStatus] = useState('就绪')
   const [banner, setBanner] = useState<Banner>(null)
+
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyEntries, setHistoryEntries] = useState<api.HistoryEntry[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historyPreview, setHistoryPreview] = useState<HistoryPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [restoring, setRestoring] = useState(false)
 
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
   const bootedRef = useRef(false)
+
+  // 同步 ref：用于防止 React 状态更新延迟导致的假保存、切文件串台与旧响应回写。
+  const docRef = useRef('')
+  const activeFileRef = useRef<string | null>(null)
+  const expectedMtimeRef = useRef<string | null>(null)
+  const editVersionRef = useRef(0)
+  const sessionRef = useRef(0)
+  const generationTokenRef = useRef(0)
 
   const refreshFiles = useCallback(async (): Promise<api.FileMeta[]> => {
     try {
@@ -44,19 +63,58 @@ export default function App() {
     }
   }, [])
 
-  const loadFile = useCallback(async (name: string) => {
+  const refreshHistory = useCallback(async (name: string): Promise<api.HistoryEntry[]> => {
+    setHistoryLoading(true)
+    setHistoryError(null)
+    try {
+      const data = await api.listHistory(name)
+      if (activeFileRef.current !== name) return []
+      setHistoryEntries(data.snapshots)
+      return data.snapshots
+    } catch (error) {
+      if (activeFileRef.current === name) {
+        setHistoryError(error instanceof Error ? error.message : '读取历史版本失败')
+      }
+      return []
+    } finally {
+      if (activeFileRef.current === name) setHistoryLoading(false)
+    }
+  }, [])
+
+  const loadFile = useCallback(async (name: string): Promise<boolean> => {
+    const session = ++sessionRef.current
     try {
       const data = await api.readFile(name)
+      if (session !== sessionRef.current) return false
+
+      activeFileRef.current = name
+      docRef.current = data.content
+      expectedMtimeRef.current = data.mtime
+      editVersionRef.current = 0
+
       setActiveFile(name)
       setDoc(data.content)
+      // 同一文件重新加载时 documentKey 不变，Editor 不会自动 setState；
+      // 这里主动整篇替换，保证“写入成功但编辑器同步失败”的兜底路径也真正刷新内容。
+      editorRef.current?.replaceAll(data.content)
       setDirty(false)
       setSelection(null)
       setSnapshot(null)
       setCandidate('')
       setCandidateError(null)
+      setTruncated(false)
+      setHistoryOpen(false)
+      setHistoryEntries([])
+      setHistoryError(null)
+      setHistoryPreview(null)
+      setPreviewLoading(false)
       setStatus(`已打开 ${name}`)
+      return true
     } catch (error) {
-      setBanner({ type: 'error', text: error instanceof Error ? error.message : '打开文件失败' })
+      if (session === sessionRef.current) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '打开文件失败' })
+      }
+      return false
     }
   }, [])
 
@@ -77,32 +135,110 @@ export default function App() {
     })()
   }, [refreshFiles, loadFile])
 
+  const invalidateGeneration = useCallback(() => {
+    generationTokenRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    setGenerating(false)
+  }, [])
+
+  const stopGenerating = useCallback(() => {
+    invalidateGeneration()
+    setStatus('已停止生成')
+  }, [invalidateGeneration])
+
+  const cancelGenerationForNavigation = useCallback(() => {
+    if (!generating && !abortRef.current) return
+    invalidateGeneration()
+    setCandidate('')
+    setCandidateError(null)
+    setSnapshot(null)
+    setTruncated(false)
+    setStatus('已停止生成')
+  }, [generating, invalidateGeneration])
+
   const handleSelect = useCallback(
     (name: string) => {
-      if (name === activeFile) return
+      if (name === activeFile || savingRef.current) return
       if (dirty && !window.confirm('当前文件有未保存的修改，确定切换吗？')) return
+      if (generating || abortRef.current) cancelGenerationForNavigation()
       void loadFile(name)
     },
-    [activeFile, dirty, loadFile],
+    [activeFile, dirty, generating, cancelGenerationForNavigation, loadFile],
+  )
+
+  const writeWithConflictPrompt = useCallback(
+    async (
+      name: string,
+      content: string,
+      expectedMtime: string,
+    ): Promise<{ ok: boolean; name: string; mtime: string; snapshot?: string } | null> => {
+      try {
+        return await api.writeFile(name, content, expectedMtime)
+      } catch (error) {
+        if (error instanceof api.ApiError && error.code === 'FILE_CONFLICT') {
+          const confirmed = window.confirm('文件已在别处修改，是否强行覆盖？')
+          if (!confirmed) return null
+          return await api.writeFile(name, content, expectedMtime, true)
+        }
+        throw error
+      }
+    },
+    [],
   )
 
   const save = useCallback(async () => {
-    if (!activeFile || savingRef.current) return
+    if (!activeFile || savingRef.current || restoring) return
+
+    const expectedMtime = expectedMtimeRef.current
+    if (!expectedMtime) {
+      setBanner({ type: 'error', text: '文件尚未完整加载，无法保存' })
+      return
+    }
+
+    const fileAtSave = activeFile
+    const sessionAtSave = sessionRef.current
+    const versionAtSave = editVersionRef.current
+    const content = docRef.current
+
     savingRef.current = true
     setSaving(true)
     try {
-      await api.writeFile(activeFile, doc)
-      setDirty(false)
-      setStatus('已保存到磁盘')
+      const result = await writeWithConflictPrompt(fileAtSave, content, expectedMtime)
+
+      if (result === null) {
+        if (sessionAtSave === sessionRef.current && activeFileRef.current === fileAtSave) {
+          setDirty(true)
+          setStatus('已取消覆盖，文件未改动')
+        }
+        return
+      }
+
+      if (sessionAtSave !== sessionRef.current || activeFileRef.current !== fileAtSave) return
+
+      expectedMtimeRef.current = result.mtime
+
+      if (editVersionRef.current === versionAtSave) {
+        setDirty(false)
+        setStatus('已保存到磁盘')
+      } else {
+        // 保存请求期间用户又输入了内容：磁盘只拿到旧文本，绝不能标记为已保存。
+        setDirty(true)
+        setStatus('已保存，但保存期间又有新修改')
+      }
+
       await refreshFiles()
+      if (historyOpen) await refreshHistory(fileAtSave)
     } catch (error) {
-      setDirty(true)
-      setBanner({ type: 'error', text: error instanceof Error ? error.message : '保存失败' })
+      if (sessionAtSave === sessionRef.current && activeFileRef.current === fileAtSave) {
+        setDirty(true)
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '保存失败' })
+      }
     } finally {
       savingRef.current = false
       setSaving(false)
     }
-  }, [activeFile, doc, refreshFiles])
+  }, [activeFile, restoring, historyOpen, refreshFiles, refreshHistory, writeWithConflictPrompt])
 
   // 全局 Ctrl+S，焦点不在编辑器里时也能保存
   useEffect(() => {
@@ -117,17 +253,34 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [save])
 
+  // 有未保存修改时拦截关闭/刷新页面，浏览器会弹出原生确认框。
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
   const handleChange = useCallback((value: string) => {
+    docRef.current = value
+    editVersionRef.current += 1
     setDoc(value)
     setDirty(true)
   }, [])
 
   const createFile = useCallback(async () => {
+    if (savingRef.current) return
+
     const input = window.prompt('新建文件名（需 .md 后缀）', '未命名.md')
     if (input === null) return
     const name = input.trim()
     if (!name) return
     if (dirty && !window.confirm('当前文件有未保存的修改，继续新建会丢失它们。确定吗？')) return
+
+    if (generating || abortRef.current) cancelGenerationForNavigation()
 
     try {
       await api.createFile(name)
@@ -136,11 +289,7 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '新建失败' })
     }
-  }, [dirty, refreshFiles, loadFile])
-
-  const stopGenerating = useCallback(() => {
-    abortRef.current?.abort()
-  }, [])
+  }, [dirty, generating, cancelGenerationForNavigation, refreshFiles, loadFile])
 
   const generate = useCallback(async () => {
     if (!activeFile || !selection || !selection.text.trim()) {
@@ -148,91 +297,292 @@ export default function App() {
       return
     }
     if (generating) return
+    if (savingRef.current || accepting || restoring) {
+      setCandidateError('正在写入磁盘，请等待当前写入完成后再生成')
+      return
+    }
+    if (!expectedMtimeRef.current) {
+      setCandidateError('文件尚未完整加载，请重新打开后再生成')
+      return
+    }
 
     const from = selection.from
     const to = selection.to
-    setSnapshot({ from, to, doc })
+    const docAtGenerate = docRef.current
+    const token = generationTokenRef.current + 1
+    generationTokenRef.current = token
+
+    setSnapshot({ from, to, doc: docAtGenerate })
     setCandidate('')
     setCandidateError(null)
+    setTruncated(false)
     setGenerating(true)
     setStatus('正在生成…')
 
     const controller = new AbortController()
     abortRef.current = controller
+    let truncatedFlag = false
 
-    const before = doc.slice(Math.max(0, from - 2000), from)
-    const after = doc.slice(to, to + 1000)
+    const before = docAtGenerate.slice(Math.max(0, from - 2000), from)
+    const after = docAtGenerate.slice(to, to + 1000)
 
     try {
       await api.streamGenerate(
         { selection: selection.text, before, after, instruction, file: activeFile },
         (event) => {
+          if (token !== generationTokenRef.current) return
+
           if (event.type === 'delta') {
             // 纯字符串拼接，不插任何分隔符
             setCandidate((prev) => prev + event.text)
+          } else if (event.type === 'truncated') {
+            truncatedFlag = true
+            setTruncated(true)
+            setStatus('生成中断，可检查后接受')
           } else if (event.type === 'done') {
             setGenerating(false)
-            setStatus('生成完成，等待接受')
+            setStatus(truncatedFlag ? '生成中断，等待处理' : '生成完成，等待接受')
           } else if (event.type === 'error') {
             setCandidateError(event.message ?? '生成失败')
+            setTruncated(false)
             setGenerating(false)
           }
         },
         controller.signal,
       )
     } catch (error) {
+      if (token !== generationTokenRef.current) return
       if ((error as Error).name === 'AbortError') {
         setStatus('已停止生成')
       } else {
         setCandidateError(error instanceof Error ? error.message : '生成失败')
       }
     } finally {
-      abortRef.current = null
-      setGenerating(false)
+      if (token === generationTokenRef.current) {
+        abortRef.current = null
+        setGenerating(false)
+      }
     }
-  }, [activeFile, selection, doc, instruction, generating])
+  }, [activeFile, selection, instruction, generating, accepting, restoring])
 
   const accept = useCallback(async () => {
-    if (!activeFile || !snapshot || !candidate) return
-    if (doc !== snapshot.doc) {
+    if (
+      !activeFile ||
+      !snapshot ||
+      !candidate ||
+      accepting ||
+      savingRef.current ||
+      generating ||
+      restoring
+    ) {
+      return
+    }
+
+    const currentDoc = docRef.current
+    if (currentDoc !== snapshot.doc) {
       setCandidateError('生成期间文档已发生变化，为避免位置错位，请重新选中后生成。')
       return
     }
 
+    const expectedMtime = expectedMtimeRef.current
+    if (!expectedMtime) {
+      setCandidateError('文件尚未完整加载，无法写入')
+      return
+    }
+
+    if (snapshot.from < 0 || snapshot.to > currentDoc.length || snapshot.from > snapshot.to) {
+      setCandidateError('候选区位置已失效，请重新选中后生成。')
+      return
+    }
+
+    const next = currentDoc.slice(0, snapshot.from) + candidate + currentDoc.slice(snapshot.to)
     const editor = editorRef.current
-    if (!editor) return
+    if (!editor) {
+      setCandidateError('编辑器尚未就绪，请稍后重试。')
+      return
+    }
 
-    const next = editor.replaceRange(snapshot.from, snapshot.to, candidate)
-    if (next === null) return
+    const fileAtAccept = activeFile
+    const sessionAtAccept = sessionRef.current
+    const from = snapshot.from
+    const to = snapshot.to
+    const text = candidate
 
-    setDoc(next)
-    setDirty(false)
     savingRef.current = true
     setSaving(true)
+    setAccepting(true)
 
     try {
-      await api.writeFile(activeFile, next)
+      const result = await writeWithConflictPrompt(fileAtAccept, next, expectedMtime)
+
+      if (result === null) {
+        if (sessionAtAccept === sessionRef.current && activeFileRef.current === fileAtAccept) {
+          setDirty(true)
+          setCandidateError('文件已在别处修改，已取消写入；候选内容仍保留')
+        }
+        return
+      }
+
+      if (sessionAtAccept !== sessionRef.current || activeFileRef.current !== fileAtAccept) return
+
+      // 关键顺序：只有写盘成功返回后，才把候选内容放进编辑器。
+      expectedMtimeRef.current = result.mtime
+      const applied = editor.replaceRangeSilently(from, to, text)
+      if (applied === null) {
+        const reloaded = await loadFile(fileAtAccept)
+        setStatus(
+          reloaded
+            ? '写入成功，但编辑器同步失败，已重新打开文件'
+            : '写入成功，但编辑器同步失败；请关闭后重新打开该文件',
+        )
+        return
+      }
+
+      docRef.current = applied
+      setDoc(applied)
+      setDirty(false)
       setSelection(null)
       setSnapshot(null)
       setCandidate('')
       setCandidateError(null)
-      setStatus(`已写入 ${activeFile}`)
+      setTruncated(false)
+      setStatus(`已写入 ${fileAtAccept}`)
+
       await refreshFiles()
+      if (historyOpen) await refreshHistory(fileAtAccept)
     } catch (error) {
-      setDirty(true)
-      setCandidateError(error instanceof Error ? error.message : '写入失败')
+      if (sessionAtAccept === sessionRef.current && activeFileRef.current === fileAtAccept) {
+        // 写盘失败：编辑器与候选区保持原样；即使原本没有未保存修改，也保持 dirty 以提示用户核对。
+        setDirty(true)
+        setCandidateError(error instanceof Error ? error.message : '写入失败')
+      }
     } finally {
       savingRef.current = false
       setSaving(false)
+      setAccepting(false)
     }
-  }, [activeFile, snapshot, candidate, doc, refreshFiles])
+  }, [
+    activeFile,
+    snapshot,
+    candidate,
+    accepting,
+    generating,
+    restoring,
+    historyOpen,
+    refreshFiles,
+    refreshHistory,
+    loadFile,
+    writeWithConflictPrompt,
+  ])
 
   const discard = useCallback(() => {
     setCandidate('')
     setCandidateError(null)
     setSnapshot(null)
+    setTruncated(false)
     setStatus('已丢弃候选内容')
   }, [])
+
+  const openHistory = useCallback(() => {
+    if (!activeFile || savingRef.current) return
+    setHistoryOpen(true)
+    setHistoryEntries([])
+    setHistoryPreview(null)
+    setHistoryError(null)
+    void refreshHistory(activeFile)
+  }, [activeFile, refreshHistory])
+
+  const closeHistory = useCallback(() => {
+    setHistoryOpen(false)
+    setHistoryPreview(null)
+    setPreviewLoading(false)
+  }, [])
+
+  const closeHistoryPreview = useCallback(() => {
+    setHistoryPreview(null)
+  }, [])
+
+  const selectHistory = useCallback(
+    async (entry: api.HistoryEntry) => {
+      if (!activeFile) return
+      const sessionAtSelect = sessionRef.current
+      const fileAtSelect = activeFile
+      setHistoryPreview(null)
+      setPreviewLoading(true)
+      setHistoryError(null)
+      try {
+        const data = await api.readHistory(fileAtSelect, entry.snapshot)
+        if (sessionAtSelect !== sessionRef.current || activeFileRef.current !== fileAtSelect) return
+        setHistoryPreview({ entry, content: data.content })
+      } catch (error) {
+        if (sessionAtSelect === sessionRef.current && activeFileRef.current === fileAtSelect) {
+          setHistoryError(error instanceof Error ? error.message : '读取历史快照失败')
+        }
+      } finally {
+        if (sessionAtSelect === sessionRef.current) setPreviewLoading(false)
+      }
+    },
+    [activeFile],
+  )
+
+  const restoreHistory = useCallback(async () => {
+    if (
+      !activeFile ||
+      !historyPreview ||
+      dirty ||
+      restoring ||
+      savingRef.current ||
+      generating ||
+      accepting
+    ) {
+      return
+    }
+
+    const sessionAtRestore = sessionRef.current
+    const fileAtRestore = activeFile
+    setRestoring(true)
+    setHistoryError(null)
+    try {
+      const result = await api.restoreFile(fileAtRestore, historyPreview.entry.snapshot)
+
+      // 恢复期间若用户已切走，不要把旧文件的内容塞进新文件的编辑器。
+      if (sessionAtRestore !== sessionRef.current || activeFileRef.current !== fileAtRestore) return
+
+      // 程序化整篇替换；Editor 内部会屏蔽 onChange，避免恢复被误判成用户编辑。
+      editorRef.current?.replaceAll(historyPreview.content)
+      docRef.current = historyPreview.content
+      expectedMtimeRef.current = result.mtime
+      editVersionRef.current += 1
+
+      setDoc(historyPreview.content)
+      setDirty(false)
+      setSelection(null)
+      setSnapshot(null)
+      setCandidate('')
+      setCandidateError(null)
+      setTruncated(false)
+      setStatus(`已恢复历史版本；恢复前内容已备份为 ${result.backup}`)
+
+      await refreshFiles()
+      await refreshHistory(fileAtRestore)
+      setHistoryPreview(null)
+    } catch (error) {
+      if (sessionAtRestore === sessionRef.current && activeFileRef.current === fileAtRestore) {
+        setHistoryError(error instanceof Error ? error.message : '恢复历史版本失败')
+      }
+    } finally {
+      setRestoring(false)
+    }
+  }, [
+    activeFile,
+    historyPreview,
+    dirty,
+    restoring,
+    generating,
+    accepting,
+    refreshFiles,
+    refreshHistory,
+  ])
 
   useEffect(() => {
     if (!banner) return
@@ -242,7 +592,7 @@ export default function App() {
 
   const charCount = doc.length
   const selectedLength = selection?.text.length ?? 0
-  const canAccept = Boolean(candidate) && !generating && !saving
+  const canAccept = Boolean(candidate) && !generating && !saving && !accepting
 
   return (
     <div className="app">
@@ -255,7 +605,11 @@ export default function App() {
           {dirty && <span className="dirty-dot">未保存</span>}
         </div>
         <div className="topbar-spacer" />
-        <button className="btn ghost" onClick={() => void save()} disabled={!activeFile || saving}>
+        <button
+          className="btn ghost"
+          onClick={() => void save()}
+          disabled={!activeFile || saving || restoring || accepting}
+        >
           保存 Ctrl+S
         </button>
       </header>
@@ -280,7 +634,19 @@ export default function App() {
 
         <section className="pane pane-center">
           <div className="panel-head">
-            <span className="panel-title">{activeFile ?? '正文'}</span>
+            <div className="panel-head-left">
+              <span className="panel-title">{activeFile ?? '正文'}</span>
+              {activeFile && (
+                <button
+                  className="btn tiny ghost"
+                  onClick={openHistory}
+                  disabled={generating || saving || accepting}
+                  title="查看并恢复自动保存的历史版本"
+                >
+                  历史版本
+                </button>
+              )}
+            </div>
             <span className="panel-meta">
               {charCount} 字符{selectedLength > 0 ? ` · 选中 ${selectedLength}` : ''}
             </span>
@@ -291,7 +657,7 @@ export default function App() {
                 ref={editorRef}
                 value={doc}
                 documentKey={activeFile}
-                readOnly={generating}
+                readOnly={generating || restoring || accepting}
                 onChange={handleChange}
                 onSelection={setSelection}
                 onSave={() => void save()}
@@ -310,7 +676,9 @@ export default function App() {
           candidate={candidate}
           generating={generating}
           error={candidateError}
+          truncated={truncated}
           hasApiKey={hasApiKey}
+          busy={saving || accepting || restoring}
           canAccept={canAccept}
           onGenerate={() => void generate()}
           onStop={stopGenerating}
@@ -318,6 +686,24 @@ export default function App() {
           onDiscard={discard}
         />
       </main>
+
+      {historyOpen && activeFile && (
+        <HistoryPanel
+          fileName={activeFile}
+          snapshots={historyEntries}
+          loading={historyLoading}
+          error={historyError}
+          preview={historyPreview}
+          previewLoading={previewLoading}
+          restoring={restoring}
+          saving={saving}
+          dirty={dirty}
+          onClose={closeHistory}
+          onSelect={(entry) => void selectHistory(entry)}
+          onClosePreview={closeHistoryPreview}
+          onRestore={() => void restoreHistory()}
+        />
+      )}
 
       <footer className="statusbar">
         <span>{status}</span>
