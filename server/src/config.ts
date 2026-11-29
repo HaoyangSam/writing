@@ -56,6 +56,31 @@ export const config = {
     apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',
     baseURL: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com',
     model: process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat',
+    /**
+     * 思考模式用的模型。模型名不写死在代码里：同一个端点可能叫 v4-pro / v4-1-flash，
+     * 换渠道只改 env。实测该模型同时支持 thinking enabled / disabled。
+     */
+    thinkingModel: process.env.DEEPSEEK_THINKING_MODEL?.trim() || 'deepseek-v4-pro',
+    /** 思考时给整轮（思考 + 回答）的总额度；不思考时不传，保持旧行为不变。 */
+    thinkingMaxTokens: readPositiveInt(
+      process.env.DEEPSEEK_THINKING_MAX_TOKENS,
+      8192,
+      'DEEPSEEK_THINKING_MAX_TOKENS',
+    ),
+    /**
+     * 一次性补全（推演舱）额外给思考预留的额度：max_tokens 同时管思考和回答，
+     * 不留这一截就会出现「想完了但答案被截断」。
+     */
+    thinkingReserve: readPositiveInt(
+      process.env.DEEPSEEK_THINKING_RESERVE,
+      4096,
+      'DEEPSEEK_THINKING_RESERVE',
+    ),
+    /**
+     * 推演舱是否默认开思考。验收期故意默认关：换模型会混进验收变量，
+     * 想开就在 server/.env 里写 DEEPSEEK_JOB_THINKING=1。
+     */
+    jobThinking: process.env.DEEPSEEK_JOB_THINKING?.trim() === '1',
   },
   style: {
     dir: resolve(projectRoot, 'style'),

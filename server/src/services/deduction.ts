@@ -1,3 +1,4 @@
+import { config } from '../config'
 import type { CardRecord } from './cards'
 import { completeOnce, type ChatTurn, type CompletionUsage } from './deepseek'
 
@@ -37,6 +38,9 @@ export interface ConsistencyOutput {
   /** 实际送进去的正文长度（截断后） */
   sentChars: number
   cardCount: number
+  /** 这次报告是谁判的：模型名与思考开关要落进 front-matter */
+  model: string
+  thinking: boolean
 }
 
 const SYSTEM_PROMPT = [
@@ -142,6 +146,9 @@ export async function runConsistencyCheck(
   const result = await completeOnce(messages, {
     maxTokens: 1200,
     temperature: 0.2,
+    // 审校是思考模型最该上的地方；验收期由 env 决定，默认关
+    thinking: config.deepseek.jobThinking,
+    effort: 'high',
     signal,
   })
 
@@ -151,6 +158,8 @@ export async function runConsistencyCheck(
     truncated: result.truncated,
     sentChars: Math.min(input.content.length, MAX_CHECK_CHARS),
     cardCount: input.cards.length,
+    model: result.model,
+    thinking: result.thinking,
   }
 }
 

@@ -35,6 +35,9 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     model: config.deepseek.model,
+    // 前端靠它决定「深度思考」开关是否可点：没配思考模型就别给一个按了会报错的按钮
+    thinkingModel: config.deepseek.thinkingModel,
+    jobThinking: config.deepseek.jobThinking,
     hasApiKey: hasApiKey(),
     style: style
       ? { chars: style.chars, source: style.source, truncated: style.truncated }

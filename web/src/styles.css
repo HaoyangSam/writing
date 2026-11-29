@@ -1310,6 +1310,56 @@ body {
   color: var(--text-faint);
 }
 
+/* 思考过程：折叠态只有一行灰字，展开也只是灰字——它不是正文，也不该像正文 */
+.chat-think {
+  margin: 0 0 5px;
+  padding-left: 7px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.chat-think > summary {
+  cursor: pointer;
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.8;
+  letter-spacing: 0.02em;
+  list-style: none;
+  user-select: none;
+}
+
+.chat-think > summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-think > summary::before {
+  content: '▸ ';
+  color: var(--text-faint);
+}
+
+.chat-think[open] > summary::before {
+  content: '▾ ';
+}
+
+.chat-think > summary:hover {
+  color: var(--text-dim);
+}
+
+.chat-think-body {
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .chat-compose {
   border-top: 1px solid var(--border);
   padding: 8px 10px 10px;

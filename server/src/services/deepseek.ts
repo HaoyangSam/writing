@@ -80,12 +80,14 @@ export interface GenerateParams {
 }
 
 /**
- * 流式产出：delta 为增量文本；truncated 表示模型因 finish_reason=length 被截断；
- * usage 是最后一个 chunk 才会带的用量（含缓存命中），没有它就无法验证任何缓存指标。
+ * 流式产出：delta 为增量文本；reasoning 是思考过程（**只能进折叠区，绝不进候选正文**）；
+ * truncated 表示模型因 finish_reason=length 被截断；
+ * usage 是最后一个 chunk 才会带的用量（含缓存命中与思考 token），没有它就无法验证任何缓存指标。
  * 本模块不接触任何文件系统写操作。
  */
 export type StreamChunk =
   | { type: 'delta'; text: string }
+  | { type: 'reasoning'; text: string }
   | { type: 'truncated' }
   | {
       type: 'usage'
@@ -93,7 +95,38 @@ export type StreamChunk =
       completionTokens: number
       cacheHitTokens: number
       cacheMissTokens: number
+      reasoningTokens: number
     }
+
+/**
+ * 思考模式开关。`thinking` 传 undefined 表示**走老路径**：不传 thinking 字段、不用思考模型，
+ * 请求体与升级前完全一致——缓存命中率那套指标才不会被一次无关改动打乱。
+ */
+export interface ThinkingOptions {
+  thinking?: boolean
+  /** 思考强度；不传按 high。none 等于关闭，所以关掉时干脆不传这个字段 */
+  effort?: 'low' | 'high' | 'max'
+}
+
+/** 请求体里那两个 SDK 还没进类型定义的字段，只能自己拼。 */
+export function resolveRequest(options: ThinkingOptions): {
+  model: string
+  thinking: boolean
+  extra: Record<string, unknown>
+} {
+  if (options.thinking === undefined) {
+    return { model: config.deepseek.model, thinking: false, extra: {} }
+  }
+
+  const extra: Record<string, unknown> = {
+    thinking: { type: options.thinking ? 'enabled' : 'disabled' },
+  }
+  if (options.thinking) {
+    extra.reasoning_effort = options.effort ?? 'high'
+  }
+
+  return { model: config.deepseek.thinkingModel, thinking: options.thinking, extra }
+}
 
 /** 只收纯文本轮次：当前不接 tools，也不接受客户端伪造 system 之外的角色。 */
 export interface ChatTurn {
@@ -111,6 +144,7 @@ const STREAM_TIMEOUT_MESSAGE = '60 秒内未收到任何增量数据，生成已
 export async function* streamCompletion(
   messages: ChatTurn[],
   signal?: AbortSignal,
+  options: ThinkingOptions = {},
 ): AsyncGenerator<StreamChunk, void, unknown> {
   const openai = getClient()
   const controller = new AbortController()
@@ -137,27 +171,49 @@ export async function* streamCompletion(
   if (signal?.aborted) controller.abort()
   else signal?.addEventListener('abort', onOuterAbort, { once: true })
 
+  const request = resolveRequest(options)
+
   try {
     armIdleTimer()
 
     let truncated = false
+    let contentChars = 0
+    let reasoningChars = 0
+
     try {
-      const stream = await openai.chat.completions.create(
-        {
-          model: config.deepseek.model,
-          messages,
-          stream: true,
-          // 不开这个，usage 不会返回：缓存命中率就成了不可验证的口号
-          stream_options: { include_usage: true },
-        },
-        { signal: controller.signal },
-      )
+      // thinking / reasoning_effort 是 2026-11 的新字段，SDK 类型里还没有，
+      // 只能整体断言过去；字段本身按官方文档拼，不是猜的。
+      const params = {
+        model: request.model,
+        messages,
+        stream: true,
+        // 不开这个，usage 不会返回：缓存命中率就成了不可验证的口号
+        stream_options: { include_usage: true },
+        // 思考和回答共用一个额度，流式没法预知比例，只能给足；否则长思考会把正文挤没
+        ...(request.thinking ? { max_tokens: config.deepseek.thinkingMaxTokens } : {}),
+        ...request.extra,
+      } as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming
+
+      const stream = await openai.chat.completions.create(params, { signal: controller.signal })
 
       for await (const chunk of stream) {
         const choice = chunk.choices?.[0]
-        const text = choice?.delta?.content
+        const delta = choice?.delta as
+          | { content?: string | null; reasoning_content?: string | null }
+          | undefined
 
+        // 思考过程走独立帧：前端只能把它放进折叠区，拼进正文就是事故
+        const reasoning = delta?.reasoning_content
+        if (reasoning) {
+          reasoningChars += reasoning.length
+          clearIdleTimer()
+          yield { type: 'reasoning', text: reasoning }
+          armIdleTimer()
+        }
+
+        const text = delta?.content
         if (text) {
+          contentChars += text.length
           // 挂起等待消费者期间不应继续计时，恢复后再为下一次上游等待重新计时。
           clearIdleTimer()
           yield { type: 'delta', text }
@@ -168,13 +224,14 @@ export async function* streamCompletion(
           truncated = true
         }
 
-        // DeepSeek 在标准 usage 之外多给两个缓存字段，SDK 类型里没有，取出来就行
+        // DeepSeek 在标准 usage 之外多给缓存字段与思考 token，SDK 类型里没有，取出来就行
         const usage = chunk.usage as
           | {
               prompt_tokens?: number
               completion_tokens?: number
               prompt_cache_hit_tokens?: number
               prompt_cache_miss_tokens?: number
+              completion_tokens_details?: { reasoning_tokens?: number }
             }
           | undefined
 
@@ -185,6 +242,7 @@ export async function* streamCompletion(
             completionTokens: usage.completion_tokens ?? 0,
             cacheHitTokens: usage.prompt_cache_hit_tokens ?? 0,
             cacheMissTokens: usage.prompt_cache_miss_tokens ?? 0,
+            reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? 0,
           }
         }
       }
@@ -194,6 +252,14 @@ export async function* streamCompletion(
     }
 
     if (truncated) {
+      // 思考把额度吃干、正文一个字没出：这不是「写了一半」，是「根本没开始写」。
+      // 当成截断让用户去接受一个空候选，比报错更糟。
+      if (contentChars === 0 && reasoningChars > 0) {
+        throw new DeepseekError(
+          '思考把额度用完了，正文一个字没出。把思考强度调成 low，或关掉深度思考再试。',
+          'THINKING_EXHAUSTED',
+        )
+      }
       yield { type: 'truncated' }
     }
   } finally {
@@ -206,15 +272,17 @@ export async function* streamCompletion(
 export function streamRewrite(
   params: GenerateParams,
   signal?: AbortSignal,
+  options: ThinkingOptions = {},
 ): AsyncGenerator<StreamChunk, void, unknown> {
-  return streamCompletion(buildPromptMessages(params), signal)
+  return streamCompletion(buildPromptMessages(params), signal, options)
 }
 
 export function streamChat(
   messages: ChatTurn[],
   signal?: AbortSignal,
+  options: ThinkingOptions = {},
 ): AsyncGenerator<StreamChunk, void, unknown> {
-  return streamCompletion(messages, signal)
+  return streamCompletion(messages, signal, options)
 }
 
 export interface CompletionUsage {
@@ -222,13 +290,20 @@ export interface CompletionUsage {
   completionTokens: number
   cacheHitTokens: number
   cacheMissTokens: number
+  /** 出力里有多少花在思考上：算钱和判断「为什么慢」都靠它 */
+  reasoningTokens: number
 }
 
 export interface CompletionResult {
   text: string
+  /** 思考过程。调用方可以留档，但**绝不能**当成正文写进报告 */
+  reasoning: string
   usage: CompletionUsage
   /** 模型因 max_tokens 被截断：报告会缺尾巴，必须让调用方知道 */
   truncated: boolean
+  /** 这一次实际用的模型与思考开关：报告要记下来，否则查不出是谁下的结论 */
+  model: string
+  thinking: boolean
 }
 
 /** 后台任务没有 SSE 心跳，只能靠总超时兜底。 */
@@ -243,7 +318,11 @@ const COMPLETION_TIMEOUT_MS = 180_000
  */
 export async function completeOnce(
   messages: ChatTurn[],
-  options: { maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
+  options: {
+    maxTokens?: number
+    temperature?: number
+    signal?: AbortSignal
+  } & ThinkingOptions = {},
 ): Promise<CompletionResult> {
   const openai = getClient()
   const controller = new AbortController()
@@ -258,36 +337,60 @@ export async function completeOnce(
   if (options.signal?.aborted) controller.abort()
   else options.signal?.addEventListener('abort', onOuterAbort, { once: true })
 
+  const request = resolveRequest(options)
+  const answerBudget = options.maxTokens ?? 1200
+
   try {
-    const response = await openai.chat.completions.create(
-      {
-        model: config.deepseek.model,
-        messages,
-        stream: false,
-        temperature: options.temperature ?? 0.2,
-        max_tokens: options.maxTokens ?? 1200,
-      },
-      { signal: controller.signal },
-    )
+    const params = {
+      model: request.model,
+      messages,
+      stream: false,
+      // 思考模式下 temperature 会被忽略，干脆不传，免得让人以为它在起作用
+      ...(request.thinking ? {} : { temperature: options.temperature ?? 0.2 }),
+      // max_tokens 同时管思考和回答，所以思考时必须把预留额度加上去
+      max_tokens: answerBudget + (request.thinking ? config.deepseek.thinkingReserve : 0),
+      ...request.extra,
+    } as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
+
+    const response = await openai.chat.completions.create(params, { signal: controller.signal })
 
     const choice = response.choices?.[0]
+    const message = choice?.message as
+      | { content?: string | null; reasoning_content?: string | null }
+      | undefined
+    const text = message?.content ?? ''
+    const reasoning = message?.reasoning_content ?? ''
+
     const usage = response.usage as
       | {
           prompt_tokens?: number
           completion_tokens?: number
           prompt_cache_hit_tokens?: number
           prompt_cache_miss_tokens?: number
+          completion_tokens_details?: { reasoning_tokens?: number }
         }
       | undefined
 
+    const truncated = choice?.finish_reason === 'length'
+    if (truncated && !text.trim() && reasoning) {
+      throw new DeepseekError(
+        '思考把额度用完了，结论一个字没出。把思考强度调低，或关掉深度思考再跑一次。',
+        'THINKING_EXHAUSTED',
+      )
+    }
+
     return {
-      text: choice?.message?.content ?? '',
-      truncated: choice?.finish_reason === 'length',
+      text,
+      reasoning,
+      truncated,
+      model: request.model,
+      thinking: request.thinking,
       usage: {
         promptTokens: usage?.prompt_tokens ?? 0,
         completionTokens: usage?.completion_tokens ?? 0,
         cacheHitTokens: usage?.prompt_cache_hit_tokens ?? 0,
         cacheMissTokens: usage?.prompt_cache_miss_tokens ?? 0,
+        reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? 0,
       },
     }
   } catch (error) {

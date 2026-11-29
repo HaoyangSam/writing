@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { DeepseekError, assertConfigured, streamChat } from '../services/deepseek'
+import { DeepseekError, assertConfigured, resolveRequest, streamChat } from '../services/deepseek'
 import {
   MAX_CHAT_MESSAGES,
   MAX_CHAT_TOTAL_CHARS,
@@ -110,8 +110,29 @@ chatRouter.post('/', async (req, res) => {
     return
   }
 
+  // 深度思考是显式开关：不传就走老路径（不传 thinking、不用思考模型），
+  // 传了就必须是布尔值——静默降级会让人以为自己在用思考模型。
+  if (body.thinking !== undefined && body.thinking !== null && typeof body.thinking !== 'boolean') {
+    res.status(400).json({ error: { code: 'INVALID_THINKING', message: 'thinking 只能是布尔值' } })
+    return
+  }
+  const thinking = typeof body.thinking === 'boolean' ? body.thinking : undefined
+  const effortRaw = body.effort
+  if (
+    effortRaw !== undefined &&
+    effortRaw !== null &&
+    effortRaw !== 'low' &&
+    effortRaw !== 'high' &&
+    effortRaw !== 'max'
+  ) {
+    res.status(400).json({ error: { code: 'INVALID_EFFORT', message: '未知的思考强度' } })
+    return
+  }
+  const effort = effortRaw === 'low' || effortRaw === 'high' || effortRaw === 'max' ? effortRaw : undefined
+
   const messages = buildChatMessages({ messages: parsed, contextKind, contextText, file, cards })
   const clipped = clipContext(contextText)
+  const request = resolveRequest({ thinking, effort })
 
   // 探讨与生成共用同一池子：撞的都是同一个上游 Key，没必要分成两个上限。
   const release = tryAcquireSlot()
@@ -138,11 +159,16 @@ chatRouter.post('/', async (req, res) => {
         sentChars: contextKind === 'none' ? 0 : clipped.text.length,
       },
       cards: cards.length,
+      model: request.model,
+      thinking: request.thinking,
     })
 
-    for await (const chunk of streamChat(messages, channel.signal)) {
+    for await (const chunk of streamChat(messages, channel.signal, { thinking, effort })) {
       if (chunk.type === 'delta') {
         channel.send({ type: 'delta', text: chunk.text })
+      } else if (chunk.type === 'reasoning') {
+        // 思考过程独立帧：前端只许折叠显示，拼进正文就是事故
+        channel.send({ type: 'reasoning', text: chunk.text })
       } else if (chunk.type === 'truncated') {
         channel.send({ type: 'truncated' })
       } else if (chunk.type === 'usage') {
@@ -152,6 +178,7 @@ chatRouter.post('/', async (req, res) => {
           completionTokens: chunk.completionTokens,
           cacheHitTokens: chunk.cacheHitTokens,
           cacheMissTokens: chunk.cacheMissTokens,
+          reasoningTokens: chunk.reasoningTokens,
         })
       }
     }

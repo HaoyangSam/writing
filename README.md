@@ -120,6 +120,12 @@ chapters:
 
 探讨也会带上**你勾选的卡片**（和生成注入的是同一批，同样只送一句话设定），拼在当次用户消息开头，历史轮次不重复贴。`meta` 帧回报卡片张数，界面显示"带 N 张人物设定"——设定有没有真送进去，看得见。卡片展开后的「和它聊聊」会切到探讨页、顺手勾上这张卡（已达 3 张会明说没勾），并预填一句开场白，但不替你发送。
 
+**深度思考**（V4.1）是输入框上方的一个开关，默认关、选择记在本地。开着时模型先推理再回答，思考过程走独立的 `reasoning` 帧，落在气泡上方一行可折叠的灰字里（`思考过程 · N 字`），**不进正文、不进存卡、不进下一轮上下文**——三个"不进"都是代码层面的物理隔离，不是靠自觉。
+
+同一个开关**不开放给正文生成**：`/api/ai/generate` 收到 `thinking: true` 直接 400 `THINKING_NOT_ALLOWED`。候选区是要被接受进正文的地方，混进一段推理链就是脏稿；与其"过滤掉"，不如根本不给它进来的门。
+
+思考与回答共用一个 `max_tokens`。真机实测过最坏情况：额度 64 时模型把 64 全花在思考上，`finish_reason=length`、正文 0 字——这时报 `THINKING_EXHAUSTED`（"思考把额度用完了，正文一个字没出"），而不是当成"截断"让人去接受一个空候选。
+
 **专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
 
 ## 推演舱（后台自查）
@@ -380,6 +386,11 @@ workspace/.history/<完整文件名>/
 - [ ] 划选方法论（带【一、二、】或「写法/示例/关键」）后存卡：一句话设定**是空的**，表单顶部说明为什么，全文落在正传里
 - [ ] 鼠标离开气泡后「整段存卡」消失，移回来才出现；点它打开的是同一张覆盖层表单，能选章节
 - [ ] 存完左栏卡片流立刻出现这张卡，`studio/cards/<名字>.md` 的 front-matter 四字段齐全
+- [ ] 探讨输入框上方有「深度思考」开关，默认关；打开后刷新页面仍是开（localStorage `writing.chatThinking`）
+- [ ] 开着深度思考发一句：气泡上方出现「思考过程 · N 字」灰字，默认折叠；展开只有灰字，正文一个字不多不少
+- [ ] 开着思考时对这条回答划词/整段存卡：进表单的仍然只有正文，思考内容一个字都带不进去
+- [ ] 思考那轮之后再追问一句：DevTools 的请求体里没有 `reasoning_content`（历史只回传 content）
+- [ ] `POST /api/ai/generate` 带 `"thinking": true` 返回 400 `THINKING_NOT_ALLOWED`，候选区全程为空
 - [ ] 排队/运行中点 `取消`，任务在 2 秒内变成 `cancelled`，且不产生报告
 - [ ] 正在生成改写时提交推演：任务停在「排队中」，改写结束后才开始跑（批处理让位交互）
 - [ ] `studio/jobs/`、`studio/.inbox/`、`studio/reports/` 均不在 `git status` 里
@@ -406,8 +417,8 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
 | POST | `/api/files/:name/rename` | 改名，body `{ "newName": "新名字.md", "expectedMtime": "...", "force": false }`；只搬文件不动内容，顺带搬历史目录（连快照前缀一起改）、迁移所有卡片里的 `chapters`；返回 `{ name, mtime, history, cards: { updated, skipped } }`；目标已存在 409 `FILE_EXISTS`，mtime 不匹配 409 `FILE_CONFLICT` |
-| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张） |
-| POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards? }`；`cards` 与生成注入同一批（最多 3 张），拼在最后一条用户消息开头；帧序 `meta → delta* → (truncated) → done`，`meta` 带卡片张数 |
+| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张）；**`thinking: true` 一律 400 `THINKING_NOT_ALLOWED`**，候选区只收最终正文 |
+| POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards?, thinking?, effort? }`；`cards` 与生成注入同一批（最多 3 张）；`thinking` 不传走普通模型、传布尔值走思考模型；帧序 `meta → (reasoning* \| delta*)* → (truncated) → done`，`meta` 带卡片张数与 `model`/`thinking` |
 | GET | `/api/jobs` | 推演任务列表（最新 50 个），按 `createdAt` 倒序；任务记录在 `studio/jobs/<jobId>.json` |
 | POST | `/api/jobs` | 对一章正文发起检查，body `{ "file": "第一章 起风.md" }`；只查 `chapters` 命中这一章的卡片，一张都没有返回 400 `NO_CARDS`；未完成任务的硬上限 10，超了 429 `JOB_QUEUE_FULL` |
 | POST | `/api/jobs/:id/cancel` | 取消：排队中直接标 `cancelled`；运行中 `abort` 上游请求，由执行者落盘 `cancelled`；已结束返回 409 `JOB_NOT_CANCELLABLE` |
@@ -445,6 +456,9 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `FILE_CONFLICT` | 409 | PUT 的 `expectedMtime` 与磁盘当前 mtime 不一致，确认后才允许 `force: true` |
 | `INVALID_MODE` | 400 | 请求体带了未定义的工作模式 |
 | `BUSY` | 429 | 已有 2 条生成/探讨流在跑；带 `Retry-After: 3`，不排队 |
+| `THINKING_NOT_ALLOWED` | 400 | 正文生成不接受 `thinking: true`。要推理去探讨区或推演舱，候选区只收最终正文 |
+| `THINKING_EXHAUSTED` | 502 | 思考把 `max_tokens` 吃完、正文 0 字。不是"截断"，是"没开始写"——调低思考强度或关掉再试 |
+| `INVALID_THINKING` / `INVALID_EFFORT` | 400 | `thinking` 不是布尔值，或 `effort` 不在 `low / high / max` 里 |
 | `FILE_LOCKED` | 423 | 文件被其他程序占用 |
 | `INVALID_SNAPSHOT` | 400 | 历史快照名不合法、不属于当前文件或试图越出历史目录 |
 | `SNAPSHOT_NOT_FOUND` | 404 | 指定的历史快照不存在 |

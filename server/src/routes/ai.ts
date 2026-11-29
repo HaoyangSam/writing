@@ -46,6 +46,22 @@ aiRouter.post('/generate', async (req, res) => {
   }
   const mode = isWorkMode(body.mode) ? body.mode : DEFAULT_WORK_MODE
 
+  // 正文生成不开放深度思考：思考内容一旦混进候选区，就是「脏稿」的源头。
+  // 这里不是静默忽略——真有人传 true，直接拒绝，免得他以为开了。
+  if (body.thinking !== undefined && body.thinking !== null && typeof body.thinking !== 'boolean') {
+    res.status(400).json({ error: { code: 'INVALID_THINKING', message: 'thinking 只能是布尔值' } })
+    return
+  }
+  if (body.thinking === true) {
+    res.status(400).json({
+      error: {
+        code: 'THINKING_NOT_ALLOWED',
+        message: '正文生成不开放深度思考：要推理去探讨区或推演舱，候选区只收最终正文。',
+      },
+    })
+    return
+  }
+
   const cards = parseCardPromptInput(body.cards)
   if (cards === null) {
     res.status(400).json({
@@ -98,6 +114,7 @@ aiRouter.post('/generate', async (req, res) => {
           completionTokens: chunk.completionTokens,
           cacheHitTokens: chunk.cacheHitTokens,
           cacheMissTokens: chunk.cacheMissTokens,
+          reasoningTokens: chunk.reasoningTokens,
         })
       }
     }

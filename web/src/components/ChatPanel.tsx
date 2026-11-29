@@ -37,6 +37,14 @@ interface ChatItem extends ChatMessage {
   context?: ChatContextMeta
   /** 后端确认收到的卡片张数：让"设定到底有没有送进去"可见 */
   cardCount?: number
+  /**
+   * 思考过程。与 content 物理分离：不参与存卡、不参与下一轮上下文、
+   * 不参与任何会被写进正文的路径，只在这条气泡里折叠显示。
+   */
+  reasoning?: string
+  /** 这条回答实际用的模型与是否思考：换模型出问题时要能一眼看出 */
+  model?: string
+  thinking?: boolean
 }
 
 /** 与后端 MAX_CONTEXT_CHARS 对齐，仅用于提前告知截断，不参与真实裁剪。 */
@@ -44,6 +52,8 @@ const CONTEXT_NOTICE_CHARS = 20000
 /** delta 到 UI 的合流间隔。每个 token 都重渲染一次 Markdown 会把主线程打满。 */
 const FLUSH_INTERVAL_MS = 110
 const STICK_THRESHOLD_PX = 48
+/** 深度思考是显式开关，默认关：开一次要多等十几秒，不该在背后偷偷发生 */
+const THINKING_KEY = 'writing.chatThinking'
 
 const STARTERS = ['这段节奏是不是拖了？', '这个人物的动机站得住吗？', '帮我想三个结尾方向']
 
@@ -77,6 +87,25 @@ export function ChatPanel({
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [attach, setAttach] = useState<ChatContextKind>('none')
+  const [thinking, setThinking] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(THINKING_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleThinking = () => {
+    setThinking((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(THINKING_KEY, next ? '1' : '0')
+      } catch {
+        // 存不下就只影响这一次会话，不该因此打断输入
+      }
+      return next
+    })
+  }
 
   /** 划词浮标：只在回答里有了一段有效选区时出现 */
   const [fragment, setFragment] = useState<FragmentChip | null>(null)
@@ -92,6 +121,8 @@ export function ChatPanel({
   const stickRef = useRef(true)
   const abortRef = useRef<AbortController | null>(null)
   const bufferRef = useRef('')
+  /** 思考过程的累积缓冲区：单独一条，永远不并进 bufferRef */
+  const reasoningRef = useRef('')
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idRef = useRef(0)
   const aliveRef = useRef(true)
@@ -124,11 +155,13 @@ export function ChatPanel({
       flushTimerRef.current = null
     }
     const text = bufferRef.current
+    const reasoning = reasoningRef.current
     setItems((prev) => {
       if (prev.length === 0) return prev
       const last = prev[prev.length - 1]
-      if (last.role !== 'assistant' || last.content === text) return prev
-      return [...prev.slice(0, -1), { ...last, content: text }]
+      if (last.role !== 'assistant') return prev
+      if (last.content === text && last.reasoning === reasoning) return prev
+      return [...prev.slice(0, -1), { ...last, content: text, reasoning }]
     })
   }, [])
 
@@ -178,6 +211,7 @@ export function ChatPanel({
     setError(null)
     setSending(true)
     bufferRef.current = ''
+    reasoningRef.current = ''
     stickRef.current = true
 
     const controller = new AbortController()
@@ -196,6 +230,10 @@ export function ChatPanel({
             role: card.role,
             summary: card.summary,
           })),
+          // 显式开关：关着就传 false 而不是省略，否则后端会按默认走，
+          // 用户以为自己关了、其实还在思考，是最难查的一类问题
+          thinking,
+          effort: 'high',
         },
         (event) => {
           if (event.type === 'meta') {
@@ -203,12 +241,22 @@ export function ChatPanel({
             setItems((prev) =>
               prev.map((item) =>
                 item.id === pendingId
-                  ? { ...item, context: meta, cardCount: event.cards ?? 0 }
+                  ? {
+                      ...item,
+                      context: meta,
+                      cardCount: event.cards ?? 0,
+                      model: event.model,
+                      thinking: event.thinking,
+                    }
                   : item,
               ),
             )
           } else if (event.type === 'delta') {
             bufferRef.current += event.text
+            scheduleFlush()
+          } else if (event.type === 'reasoning') {
+            // 只进 reasoningRef：它永远不会被拼进 content，也不会被存卡或回传
+            reasoningRef.current += event.text
             scheduleFlush()
           } else if (event.type === 'truncated') {
             setError('回答达到长度上限被截断，可以让它接着说。')
@@ -248,6 +296,7 @@ export function ChatPanel({
   const reset = () => {
     abortRef.current?.abort()
     bufferRef.current = ''
+    reasoningRef.current = ''
     setItems([])
     setError(null)
     setDraft('')
@@ -420,7 +469,21 @@ export function ChatPanel({
             className={`chat-msg ${item.role}`}
             data-chat-id={item.id}
             data-chat-role={item.role}
-          >            <div className={`chat-bubble ${item.role}`}>
+          >
+            {/*
+              思考过程只在气泡里折叠显示：折叠态是灰字，展开也只是灰字。
+              它不进 content、不进存卡、不进下一轮上下文——三条都是硬约束。
+            */}
+            {item.role === 'assistant' && item.reasoning && (
+              <details className="chat-think">
+                <summary>
+                  思考过程 · {item.reasoning.length} 字
+                  {sending && !item.content ? ' · 进行中' : ''}
+                </summary>
+                <div className="chat-think-body">{item.reasoning}</div>
+              </details>
+            )}
+            <div className={`chat-bubble ${item.role}`}>
               {item.role === 'user' ? (
                 <span className="chat-plain">{item.content}</span>
               ) : item.content ? (
@@ -428,7 +491,7 @@ export function ChatPanel({
                   <ReactMarkdown>{item.content}</ReactMarkdown>
                 </div>
               ) : (
-                <span className="chat-typing">思考中…</span>
+                <span className="chat-typing">{item.reasoning ? '推理中…' : '思考中…'}</span>
               )}
             </div>
 
@@ -441,6 +504,9 @@ export function ChatPanel({
             )}
             {Boolean(item.cardCount) && (
               <div className="chat-note">带 {item.cardCount} 张人物设定</div>
+            )}
+            {item.thinking && item.model && (
+              <div className="chat-note">深度思考 · {item.model}</div>
             )}
 
             {Boolean(savedCards[item.id]) && (
@@ -511,6 +577,16 @@ export function ChatPanel({
             <span className="chip-meta">
               {docCount > CONTEXT_NOTICE_CHARS ? `${docCount} 字·将截断` : `${docCount} 字`}
             </span>
+          </label>
+          <label className="chip" title="先推理再回答：更慢，但更适合查逻辑、想结构">
+            <input
+              type="checkbox"
+              checked={thinking}
+              disabled={sending}
+              onChange={toggleThinking}
+            />
+            深度思考
+            <span className="chip-meta">{thinking ? '开' : '关'}</span>
           </label>
         </div>
 

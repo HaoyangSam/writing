@@ -129,6 +129,9 @@ export function isWorkMode(value: unknown): value is WorkMode {
 export interface HealthInfo {
   ok: boolean
   model: string
+  /** 思考模型（没配就等于普通模型）；前端据此决定深度思考开关是否可点 */
+  thinkingModel?: string
+  jobThinking?: boolean
   hasApiKey: boolean
 }
 
@@ -149,10 +152,14 @@ export interface UsageInfo {
   completionTokens: number
   cacheHitTokens: number
   cacheMissTokens: number
+  /** 出力里有多少花在思考上；普通生成永远是 0 */
+  reasoningTokens?: number
 }
 
 export type StreamEvent =
   | { type: 'delta'; text: string }
+  /** 思考增量：只许进折叠区，**绝不能**拼进候选文本 */
+  | { type: 'reasoning'; text: string }
   | { type: 'truncated' }
   | ({ type: 'usage' } & UsageInfo)
   | { type: 'done' }
@@ -173,6 +180,9 @@ export interface ChatInput {
   file: string
   /** 左栏勾选的卡片：和生成注入的是同一批，内容由前端带上 */
   cards?: Array<{ name: string; role: string; summary: string }>
+  /** 显式开关：不传就走普通模型，传了才用思考模型并把过程单独下发 */
+  thinking?: boolean
+  effort?: 'low' | 'high' | 'max'
 }
 
 export interface ChatContextMeta {
@@ -186,8 +196,10 @@ export interface ChatContextMeta {
 }
 
 export type ChatEvent =
-  | { type: 'meta'; context: ChatContextMeta; cards?: number }
+  | { type: 'meta'; context: ChatContextMeta; cards?: number; model?: string; thinking?: boolean }
   | { type: 'delta'; text: string }
+  /** 思考增量：独立帧，客户端必须与正文分开存 */
+  | { type: 'reasoning'; text: string }
   | { type: 'truncated' }
   | ({ type: 'usage' } & UsageInfo)
   | { type: 'done' }

@@ -43,9 +43,11 @@ function readChapterHints(): Record<string, string[]> {
 /** 状态栏上的缓存命中率：把不可见的成本变成一眼能看到的数字。 */
 function formatUsage(usage: api.UsageInfo): string {
   const total = usage.cacheHitTokens + usage.cacheMissTokens
-  if (total <= 0) return `输入 ${usage.promptTokens} tok`
+  const reasoning = usage.reasoningTokens ?? 0
+  const tail = reasoning > 0 ? `（思考 ${reasoning}）` : ''
+  if (total <= 0) return `输入 ${usage.promptTokens} tok${tail}`
   const percent = Math.round((usage.cacheHitTokens / total) * 100)
-  return `缓存 ${percent}% · 入 ${usage.promptTokens} / 出 ${usage.completionTokens}`
+  return `缓存 ${percent}% · 入 ${usage.promptTokens} / 出 ${usage.completionTokens}${tail}`
 }
 
 /** 记住上次选择的工作模式；localStorage 不可用时静默回落到默认模式。 */

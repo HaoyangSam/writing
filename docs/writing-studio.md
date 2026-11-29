@@ -369,7 +369,7 @@ M0 完成的标志不是"看起来有四个台"，而是**现有功能一个都�
 - **思考内容绝不进正文。** SSE 新增 `{ type: "reasoning" }` 帧，前端存到独立 state，只渲染在可折叠的「思考过程」区块里。候选区（会被接受的文本）只接 `content`。这是本轮最危险的回归点。
 - **`temperature` 在思考模式下会被忽略。** 传了不会报错，但不会生效；不要在调参上浪费时间。
 - **`reasoning_content` 是否回传取决于请求是否带 `tools`。** 我们不用工具调用，所以按"不回传"处理，只把 `content` 拼进下一轮上下文。
-- **在哪里开放：** 策划台（推演大纲、检查人物一致性）与审校台（找逻辑漏洞）默认开启；写作台默认 `disabled`——正文生成要的是语感，不是推理链，开着反而慢且贵。
+- **在哪里开放：** 策划台（推演大纲、检查人物一致性）与审校台（找逻辑漏洞）默认开启；写作台默认 `disabled`——正文生成要的是语感，不是推理链，开着反而慢且贵。**（S4.5 实际落地时改为：写作台直接拒绝，探讨台显式开关默认关，推演舱由 `DEEPSEEK_JOB_THINKING` 控制、验收期默认关——理由见 S4.5 实施记录。）**
 
 参考：<https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/> 、<https://api-docs.deepseek.com/zh-cn/api/create-chat-completion> 、<https://ark.volcengine.com/region:cn-beijing/docs/deepseek-v4-1-flash>
 
@@ -417,7 +417,7 @@ v2 新增的待定项：
 | **S2.6** | 正文改名：历史目录与快照前缀搬迁、全库卡片章节引用迁移 | **已完成** |
 | **S3** | AI 探讨：`/api/ai/chat` 多轮通道，可选附带选区/全章，与写盘隔离 | **已完成**（先于 S1 落地） |
 | **S4** | 推演舱 v1：单章 × 卡片一致性检查、任务状态机、待审区 | **已完成** |
-| **S4.5** | DeepSeek-V4.1：`model` 与 `mode` 正交、`thinking` 开关、reasoning 帧 | 待启动（原排在 S4，本轮让位给推演舱） |
+| **S4.5** | DeepSeek-V4.1：`model` 与 `mode` 正交、`thinking` 显式开关、`reasoning` 独立帧、思考预算与 `THINKING_EXHAUSTED` | **已完成** |
 | **S5** | 审校覆盖层：全文 diff + 逐段接受，叠在中栏上 | 待启动（前半已由 S5.1 落地） |
 | **S5.1** | 候选区差异审校：默认差异视图、中文按字/西文按词高亮、差异↔编辑切换 | **已完成** |
 | **S5.2** | 探讨区存卡重构：划词存卡、方法论不自动进一句话设定、表单统一到覆盖层 | **已完成** |
@@ -586,6 +586,28 @@ S0 的验收标准是"原有功能一条不坏"，而不是"看得出三栏"。
 实测：预填与渲染 36 项全过（碎片取标签名 / 粗体剥离 / 单条方法论即使只有一个【】也判出 / 方法论 `summary` 为空且 `body` 留档 / 长段落截首句 / 引号里的台词不当名字 / 「角色」是停用词 / 整段存卡不拿小标题当名字 / 表单按草稿预填且说明条渲染）。
 
 补充实测（针对「单条方法论漏判」）：13 项判据（单条【】+一个标签、中文序数「第一，第二，第三」、「方法一/方法二」、三条编号、开头就是「写法：」全判方法论；单条【】无标签、普通标签碎片、人物小传、只出现一次「第一，」全判设定）+ 5 项 SSR（引导语 placeholder 只出现在沉淀入口、普通新建仍用人物范例、名字取用户原话里的「侦探」）全过。期间修掉一处：`【口癖】示例：…` 原本会把「口癖」当名字，改为方法论片段只从用户原话取主体。
+
+### S4.5 实施记录（DeepSeek-V4.1：思考开关与 reasoning 帧）
+
+先按官方文档把协议摸清楚，不猜。`GET /models` 实际只回 `deepseek-flash` 与 `deepseek-v4-pro`；`thinking: { type }` 和 `reasoning_effort` 都被接受；流式 delta 里 `reasoning_content` 与 `content` 同级出现；usage 多一个 `completion_tokens_details.reasoning_tokens`。
+
+最要命的一条是实测出来的：把 `max_tokens` 压到 64、开思考，模型把 64 全花在思考上，`reasoning_content` 出了 100 字、`content` **0 字**、`finish_reason: length`。`max_tokens` 是「思考 + 回答」共用的总额度，不是回答额度。
+
+| 议题 | 决定 |
+| --- | --- |
+| 模型名 | 不写死。`DEEPSEEK_MODEL` 走普通路径，`DEEPSEEK_THINKING_MODEL` 走思考路径（默认 `deepseek-v4-pro`），换渠道只改 env |
+| 老路径不动 | `thinking` 不传时，请求体与升级前逐字节一致（不加字段、不换模型、不加 `max_tokens`）。缓存命中率那套指标不能被一次无关升级打乱 |
+| 正文生成 | **直接拒绝** `thinking: true`（400 `THINKING_NOT_ALLOWED`）。候选区是要被接受进正文的地方，「过滤掉思考」不如「不给它进来的门」 |
+| 探讨 | 显式开关，默认关，选择存 `writing.chatThinking`。开着才用思考模型；关着也显式传 `false`，不让服务端默认值替用户做决定 |
+| UI 分层 | `reasoning` 进独立 state、独立 `<details>` 灰字块；`content` 走原来的 Markdown 路径。存卡拿的是 `content`，历史回传的也是 `content`——三个"不进"是物理隔离 |
+| 流式额度 | 思考时 `max_tokens = DEEPSEEK_THINKING_MAX_TOKENS`（默认 8192）；不思考时不传 |
+| 非流式额度 | `max_tokens = 回答预算 + DEEPSEEK_THINKING_RESERVE`（1200 + 4096）。思考时也不传 `temperature`（会被忽略，传了只会让人以为它在起作用） |
+| 空答案 | `finish_reason=length` 且正文 0 字、思考 > 0 字 → `THINKING_EXHAUSTED`。这不是"截断"，是"没开始写"，不能让作者去接受一个空候选 |
+| 推演舱 | 支持思考，但**验收期默认关**：换模型会混进 S4 的验收变量。想开就 `DEEPSEEK_JOB_THINKING=1`。报告 front-matter 记 `model` 与 `thinking`，出问题能查"谁下的判断" |
+| 用量可见 | usage 帧与状态栏多了「思考 N tok」；`/api/health` 回报 `thinkingModel` / `jobThinking` |
+
+自测：假上游协议 21 项（reasoning 与 delta 严格分离、思考不进正文、请求体三个字段、老路径零变化、`max_tokens = 预算 + 预留`、两条 `THINKING_EXHAUSTED`）+ SSR 4 项（开关默认关、灰字区块、引导文案）+ 真机一次（30 个 reasoning 帧 / 38 字、2 个 delta 帧、`reasoningTokens: 30`、3.5 秒）；同一轮验证 `/api/ai/generate` 带 `thinking:true` 返回 400。
+
 
 ### S4 实施记录（推演舱 v1：单章 × 卡片一致性）
 

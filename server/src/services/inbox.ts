@@ -75,6 +75,8 @@ function serialize(item: {
   cards: string[]
   job: string
   model: string
+  /** 这份结论是深度思考模型给的吗：出问题时要能查「谁下的判断」 */
+  thinking?: boolean
   summary: string
 }, body: string): string {
   const lines = [
@@ -85,6 +87,7 @@ function serialize(item: {
     `title: ${escapeScalar(item.title)}`,
     `generatedAt: ${new Date().toISOString()}`,
     `model: ${escapeScalar(item.model)}`,
+    ...(item.thinking === undefined ? [] : [`thinking: ${item.thinking ? 'true' : 'false'}`]),
     `job: ${escapeScalar(item.job)}`,
     `summary: ${escapeScalar(item.summary)}`,
   ]
@@ -105,6 +108,7 @@ export async function writeInboxReport(input: {
   cards: string[]
   job: string
   model: string
+  thinking?: boolean
   summary: string
   body: string
 }): Promise<string> {

@@ -30,6 +30,7 @@ export interface JobUsage {
   completionTokens: number
   cacheHitTokens: number
   cacheMissTokens: number
+  reasoningTokens?: number
 }
 
 export interface JobRecord {
@@ -321,7 +322,8 @@ async function execute(id: string, signal: AbortSignal): Promise<void> {
       title: job.fileTitle,
       cards: cards.map((card) => card.name),
       job: job.id,
-      model: config.deepseek.model,
+      model: result.model,
+      thinking: result.thinking,
       summary,
       body: result.text,
     })
