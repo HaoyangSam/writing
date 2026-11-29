@@ -59,6 +59,35 @@ export interface OutlineChapter {
 /** 与后端 services/prompts.ts 的 WORK_MODES 保持 id 一致；label/hint 属于界面文案，只存在于前端。 */
 export type WorkMode = 'literary' | 'polish' | 'outline' | 'academic'
 
+/** 卡片：人物与设定的最小单元，存在 studio/cards/*.md 的 front-matter 里。 */
+export interface CardRecord {
+  file: string
+  name: string
+  role: string
+  summary: string
+  status: string
+  body: string
+  bodyChars: number
+  mtime: string
+}
+
+export interface CardInput {
+  name: string
+  role: string
+  summary: string
+  status: string
+  body?: string
+}
+
+export const CARD_ROLE_PRESETS = ['主角', '配角', '设定'] as const
+export const CARD_ROLE_FALLBACK = '其他'
+/** 单次生成最多注入 3 张，和后端 MAX_PROMPT_CARDS 对齐 */
+export const MAX_PROMPT_CARDS = 3
+
+export function displayRole(role: string): string {
+  return (CARD_ROLE_PRESETS as readonly string[]).includes(role) ? role : CARD_ROLE_FALLBACK
+}
+
 export interface WorkModeOption {
   id: WorkMode
   label: string
@@ -107,6 +136,8 @@ export interface GenerateInput {
   after: string
   instruction: string
   file: string
+  /** 勾选的卡片，前端把内容带上，后端不按 id 读文件 */
+  cards?: Array<{ name: string; role: string; summary: string }>
 }
 
 export type StreamEvent =
@@ -179,6 +210,19 @@ export function listFiles(): Promise<{ files: FileMeta[] }> {
 /** 全书大纲：按章节序号排序，含每章的标题结构（只读）。 */
 export function fetchOutline(): Promise<{ chapters: OutlineChapter[] }> {
   return request<{ chapters: OutlineChapter[] }>('/api/outline')
+}
+
+/** 卡片流：人物与设定。卡片少、单张短，故意不做缓存。 */
+export function fetchCards(): Promise<{ cards: CardRecord[]; roles: string[] }> {
+  return request<{ cards: CardRecord[]; roles: string[] }>('/api/cards')
+}
+
+export function createCard(input: CardInput): Promise<{ ok: boolean; card: CardRecord }> {
+  return request<{ ok: boolean; card: CardRecord }>('/api/cards', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+  })
 }
 
 export function readFile(name: string): Promise<FileContent> {

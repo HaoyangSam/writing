@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import {
   ApiError,
+  CARD_ROLE_FALLBACK,
+  CARD_ROLE_PRESETS,
   streamChat,
+  type CardInput,
   type ChatContextKind,
   type ChatContextMeta,
   type ChatMessage,
@@ -15,6 +18,8 @@ interface ChatPanelProps {
   docText: string
   /** 编辑器当前选区，用于「附带选区」 */
   selectionText: string
+  /** 存为卡片：由 App 调接口并刷新卡片流 */
+  onCreateCard: (input: CardInput) => Promise<void>
 }
 
 interface ChatItem extends ChatMessage {
@@ -33,12 +38,44 @@ const STICK_THRESHOLD_PX = 48
 
 const STARTERS = ['这段节奏是不是拖了？', '这个人物的动机站得住吗？', '帮我想三个结尾方向']
 
-export function ChatPanel({ hasApiKey, file, docText, selectionText }: ChatPanelProps) {
+interface CardDraft {
+  messageId: number
+  name: string
+  role: string
+  summary: string
+  status: string
+}
+
+/** 从一条回答里抽出可直接当"一句话设定"的文本：第一段、剥掉 Markdown 标记。 */
+function toSummary(content: string): string {
+  const line = content
+    .split('\n')
+    .map((raw) => raw.trim())
+    .find((raw) => raw.length > 0 && !/^[-*_]{3,}$/.test(raw))
+  if (!line) return ''
+  return line
+    .replace(/^[#>\-*+\d.、\s]+/, '')
+    .replace(/[*_`]/g, '')
+    .slice(0, 200)
+}
+
+export function ChatPanel({
+  hasApiKey,
+  file,
+  docText,
+  selectionText,
+  onCreateCard,
+}: ChatPanelProps) {
   const [items, setItems] = useState<ChatItem[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [attach, setAttach] = useState<ChatContextKind>('none')
+
+  const [cardDraft, setCardDraft] = useState<CardDraft | null>(null)
+  const [cardSaving, setCardSaving] = useState(false)
+  const [cardError, setCardError] = useState<string | null>(null)
+  const [savedCards, setSavedCards] = useState<Record<number, string>>({})
 
   const listRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
@@ -186,6 +223,45 @@ export function ChatPanel({ hasApiKey, file, docText, selectionText }: ChatPanel
     setAttach((prev) => (prev === kind ? 'none' : kind))
   }
 
+  const openCardForm = (item: ChatItem) => {
+    setCardError(null)
+    setCardDraft({
+      messageId: item.id,
+      name: '',
+      role: CARD_ROLE_PRESETS[0],
+      summary: toSummary(item.content),
+      status: '',
+    })
+  }
+
+  const submitCard = async () => {
+    if (!cardDraft || cardSaving) return
+    if (!cardDraft.name.trim() || !cardDraft.summary.trim()) {
+      setCardError('名称和一句话设定都要填')
+      return
+    }
+
+    setCardSaving(true)
+    setCardError(null)
+    const messageId = cardDraft.messageId
+    const name = cardDraft.name.trim()
+
+    try {
+      await onCreateCard({
+        name,
+        role: cardDraft.role === CARD_ROLE_FALLBACK ? '' : cardDraft.role,
+        summary: cardDraft.summary.trim(),
+        status: cardDraft.status.trim(),
+      })
+      setSavedCards((prev) => ({ ...prev, [messageId]: name }))
+      setCardDraft(null)
+    } catch (err) {
+      setCardError(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setCardSaving(false)
+    }
+  }
+
   const selectionCount = selectionText.length
   const docCount = docText.length
 
@@ -233,6 +309,95 @@ export function ChatPanel({ hasApiKey, file, docText, selectionText }: ChatPanel
               <div className="chat-note">
                 附带{item.context.kind === 'selection' ? '选区' : '全章'} {item.context.chars} 字
                 {item.context.truncated ? `，超出上限只送了 ${item.context.sentChars} 字` : ''}
+              </div>
+            )}
+
+            {item.role === 'assistant' &&
+              item.content.trim().length > 0 &&
+              !sending &&
+              (savedCards[item.id] ? (
+                <div className="chat-note">已存入卡片库：{savedCards[item.id]}</div>
+              ) : (
+                <button type="button" className="chat-card-btn" onClick={() => openCardForm(item)}>
+                  存为卡片
+                </button>
+              ))}
+
+            {cardDraft?.messageId === item.id && (
+              <div className="card-form">
+                <div className="card-form-row">
+                  <input
+                    className="card-form-input"
+                    value={cardDraft.name}
+                    onChange={(event) =>
+                      setCardDraft({ ...cardDraft, name: event.target.value })
+                    }
+                    placeholder="名称，如「沈砚」"
+                    autoFocus
+                    spellCheck={false}
+                  />
+                  <select
+                    className="card-form-select"
+                    value={cardDraft.role}
+                    onChange={(event) =>
+                      setCardDraft({ ...cardDraft, role: event.target.value })
+                    }
+                  >
+                    {CARD_ROLE_PRESETS.map((role) => (
+                      <option key={role} value={role}>
+                        {role}
+                      </option>
+                    ))}
+                    <option value={CARD_ROLE_FALLBACK}>{CARD_ROLE_FALLBACK}</option>
+                  </select>
+                </div>
+
+                <textarea
+                  className="card-form-input"
+                  rows={2}
+                  value={cardDraft.summary}
+                  onChange={(event) =>
+                    setCardDraft({ ...cardDraft, summary: event.target.value })
+                  }
+                  placeholder="一句话设定：能被下次生成直接用的那种"
+                  spellCheck={false}
+                />
+
+                <div className="card-form-row">
+                  <input
+                    className="card-form-input"
+                    value={cardDraft.status}
+                    onChange={(event) =>
+                      setCardDraft({ ...cardDraft, status: event.target.value })
+                    }
+                    placeholder="状态，如「活跃」（可空）"
+                    spellCheck={false}
+                  />
+                </div>
+
+                {cardError && <div className="chat-note error">{cardError}</div>}
+
+                <div className="card-form-actions">
+                  <button
+                    type="button"
+                    className="btn tiny ghost"
+                    onClick={() => {
+                      setCardDraft(null)
+                      setCardError(null)
+                    }}
+                    disabled={cardSaving}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    onClick={() => void submitCard()}
+                    disabled={cardSaving}
+                  >
+                    {cardSaving ? '保存中…' : '保存'}
+                  </button>
+                </div>
               </div>
             )}
           </div>

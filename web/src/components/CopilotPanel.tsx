@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { WORK_MODES, type WorkMode } from '../api/client'
+import { WORK_MODES, type CardInput, type CardRecord, type WorkMode } from '../api/client'
 import { ChatPanel } from './ChatPanel'
 
 interface CopilotPanelProps {
@@ -13,6 +13,10 @@ interface CopilotPanelProps {
   docText: string
   file: string | null
   instruction: string
+  /** 卡片流里勾选的人物设定，会随生成一起提交 */
+  selectedCards: CardRecord[]
+  onRemoveCard: (file: string) => void
+  onCreateCard: (input: CardInput) => Promise<void>
   onInstructionChange: (value: string) => void
   candidate: string
   onCandidateChange: (value: string) => void
@@ -45,6 +49,9 @@ export function CopilotPanel({
   docText,
   file,
   instruction,
+  selectedCards,
+  onRemoveCard,
+  onCreateCard,
   onInstructionChange,
   candidate,
   onCandidateChange,
@@ -161,6 +168,20 @@ export function CopilotPanel({
         )}
       </div>
 
+      {selectedCards.length > 0 && (
+        <div className="card-chips">
+          <span className="card-chips-label">注入设定</span>
+          {selectedCards.map((card) => (
+            <span key={card.file} className="card-chip">
+              {card.name}
+              <button type="button" onClick={() => onRemoveCard(card.file)} title="取消注入">
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {hasApiKey === false && (
         <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
       )}
@@ -204,6 +225,7 @@ export function CopilotPanel({
           file={file}
           docText={docText}
           selectionText={selectionText}
+          onCreateCard={onCreateCard}
         />
       </div>
     </aside>

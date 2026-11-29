@@ -1,6 +1,11 @@
 import { Router } from 'express'
 import { DeepseekError, assertConfigured, streamRewrite } from '../services/deepseek'
-import { DEFAULT_WORK_MODE, isWorkMode } from '../services/prompts'
+import {
+  DEFAULT_WORK_MODE,
+  MAX_PROMPT_CARDS,
+  isWorkMode,
+  type CardPromptInput,
+} from '../services/prompts'
 import { openSse } from '../services/sse'
 
 export const aiRouter = Router()
@@ -8,6 +13,27 @@ export const aiRouter = Router()
 const MAX_SELECTION = 20000
 const MAX_INSTRUCTION = 2000
 const MAX_FILE_LABEL = 120
+
+/**
+ * 卡片由前端传内容，不由后端按 id 读文件：AI 链路保持零文件读取，
+ * 而且生成时用的设定必须与界面上看到的那几张完全一致。
+ */
+function parseCards(raw: unknown): CardPromptInput[] | null {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) return null
+  if (raw.length > MAX_PROMPT_CARDS) return null
+
+  const cards: CardPromptInput[] = []
+  for (const item of raw) {
+    const card = (item ?? {}) as Record<string, unknown>
+    const name = typeof card.name === 'string' ? card.name.trim() : ''
+    const summary = typeof card.summary === 'string' ? card.summary.trim() : ''
+    const role = typeof card.role === 'string' ? card.role.trim() : ''
+    if (!name || !summary) return null
+    cards.push({ name, role, summary })
+  }
+  return cards
+}
 
 aiRouter.post('/generate', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>
@@ -34,6 +60,17 @@ aiRouter.post('/generate', async (req, res) => {
   }
   const mode = isWorkMode(body.mode) ? body.mode : DEFAULT_WORK_MODE
 
+  const cards = parseCards(body.cards)
+  if (cards === null) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_CARDS',
+        message: `卡片最多 ${MAX_PROMPT_CARDS} 张，且每张都要有名称与一句话设定`,
+      },
+    })
+    return
+  }
+
   // Key 缺失属于“可预期错误”，在建立流之前用 503 JSON 返回，前端更容易处理。
   try {
     assertConfigured()
@@ -47,7 +84,7 @@ aiRouter.post('/generate', async (req, res) => {
 
   try {
     for await (const chunk of streamRewrite(
-      { mode, selection, before, after, instruction, file },
+      { mode, selection, before, after, instruction, file, cards },
       channel.signal,
     )) {
       if (chunk.type === 'delta') {

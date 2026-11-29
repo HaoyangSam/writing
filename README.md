@@ -31,7 +31,9 @@ writing/
 │     ├─ routes/chat.ts       # SSE 多轮探讨，同样不碰文件系统
 │     ├─ services/chat.ts     # 探讨人格、上下文裁剪与留头留尾策略
 │     ├─ services/sse.ts      # 心跳、断开检测、收尾，两条流共用
-│     ├─ services/prompts.ts  # 四种工作模式与各自的 Prompt 组成
+│     ├─ services/prompts.ts  # 四种工作模式、各自的 Prompt 与人物设定注入
+│     ├─ services/cards.ts    # 卡片 front-matter 解析、序列化与排序
+│     ├─ routes/cards.ts      # 卡片读取与新建（用户点击触发，非 AI 写盘）
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
 │     └─ services/deepseek.ts # SDK 封装、流式收帧、错误归一化
 ├─ web/
@@ -54,7 +56,7 @@ writing/
 | --- | --- |
 | 文件 | `workspace/` 下的 `.md`，按修改时间倒序 |
 | 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行 |
-| 卡片流 | 占位，等 `studio/cards/` 落地 |
+| 卡片流 | `studio/cards/` 下的人物与设定，按 role 分组，勾选后注入生成 |
 
 大纲不是第二份文件，而是**从正文标题实时解析**出来的（`server/src/routes/outline.ts`）：跳过 YAML front-matter 与围栏代码块，只认 ATX 标题；章节序号支持「第三章」「第 12 章」「01-开篇」这类写法，中文数字会先转成数字再排序。
 
@@ -64,6 +66,10 @@ writing/
 | --- | --- |
 | 候选区 | AI 改写结果，可编辑后接受写盘 |
 | AI 探讨 | 多轮对话，可选附带当前选区或本章全文；只出文本，不写盘 |
+
+卡片是 `studio/cards/` 下的 `.md`，front-matter 四个字段：`name / role / summary / status`，正文体可选。`workspace/` 只放正文，策划资产不进正文目录。
+
+生成时**只有你勾选的卡片**会进提示词（最多 3 张，合计 1200 字），并在系统提示里声明"若本次改写未涉及该人物，不要主动让它出场"——不加这句，模型会把设定当素材硬塞，正文里会突然多出没出场的人。
 
 探讨的上下文由前端从编辑器内存取，后端不读文件；超过 20000 字符时留头 70%、留尾 30%，并在 `meta` 帧里如实回报送了多少字。对话不落盘、不建会话表，关掉页面即消失。
 
@@ -304,6 +310,8 @@ workspace/.history/<完整文件名>/
 | GET | `/api/style` | 预览实际注入的风格文本、字符数、来源与预算 |
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
 | GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
+| GET | `/api/cards` | 卡片列表，按 主角→配角→设定→其他 分组排序 |
+| POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body? }`；同名返回 409 `CARD_EXISTS` |
 | POST | `/api/files` | 新建空白文档，body `{ "name": "标题.md" }` |
 | GET | `/api/files/:name` | 读取，返回 `{ name, content, mtime }` |
 | PUT | `/api/files/:name` | 整体覆盖写，body `{ "content": "...", "expectedMtime": "...", "force": false }`；`expectedMtime` 必填，mtime 不匹配返回 409 `FILE_CONFLICT`，`force: true` 才强制覆盖；覆盖前自动快照，成功响应含本次 `snapshot`，唯一正文写入口 |

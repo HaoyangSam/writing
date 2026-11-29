@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as api from './api/client'
 import { CopilotPanel } from './components/CopilotPanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
@@ -62,6 +62,12 @@ export default function App() {
   const [outlineLoading, setOutlineLoading] = useState(false)
   const [outlineError, setOutlineError] = useState<string | null>(null)
 
+  const [cards, setCards] = useState<api.CardRecord[]>([])
+  const [cardsLoading, setCardsLoading] = useState(false)
+  const [cardsError, setCardsError] = useState<string | null>(null)
+  /** 勾选注入的卡片文件名。顺序即勾选顺序，用于右侧 chip 展示。 */
+  const [pickedCards, setPickedCards] = useState<string[]>([])
+
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
@@ -98,6 +104,22 @@ export default function App() {
       setOutlineError(error instanceof Error ? error.message : '读取大纲失败')
     } finally {
       setOutlineLoading(false)
+    }
+  }, [])
+
+  const refreshCards = useCallback(async (): Promise<void> => {
+    setCardsLoading(true)
+    setCardsError(null)
+    try {
+      const data = await api.fetchCards()
+      setCards(data.cards)
+      // 卡片被外部删掉时，勾选里不能留下幽灵
+      const alive = new Set(data.cards.map((card) => card.file))
+      setPickedCards((prev) => prev.filter((file) => alive.has(file)))
+    } catch (error) {
+      setCardsError(error instanceof Error ? error.message : '读取卡片失败')
+    } finally {
+      setCardsLoading(false)
     }
   }, [])
 
@@ -171,8 +193,9 @@ export default function App() {
       }
       const list = await refreshFiles()
       if (list.length > 0) await loadFile(list[0].name)
+      void refreshCards()
     })()
-  }, [refreshFiles, loadFile])
+  }, [refreshFiles, loadFile, refreshCards])
 
   // 文件列表一变（保存、新建、外部改动）就重扫大纲。纯本地读，几十个文件是毫秒级。
   useEffect(() => {
@@ -382,6 +405,42 @@ export default function App() {
     }
   }, [dirty, generating, cancelGenerationForNavigation, refreshFiles, loadFile])
 
+  const selectedCards = useMemo(
+    () =>
+      pickedCards
+        .map((file) => cards.find((card) => card.file === file))
+        .filter((card): card is api.CardRecord => Boolean(card)),
+    [pickedCards, cards],
+  )
+
+  const toggleCard = useCallback(
+    (card: api.CardRecord) => {
+      if (pickedCards.includes(card.file)) {
+        setPickedCards((prev) => prev.filter((file) => file !== card.file))
+        return
+      }
+      if (pickedCards.length >= api.MAX_PROMPT_CARDS) {
+        setBanner({
+          type: 'warn',
+          text: `一次最多注入 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
+        })
+        return
+      }
+      setPickedCards((prev) => [...prev, card.file])
+    },
+    [pickedCards],
+  )
+
+  const createCard = useCallback(
+    async (input: api.CardInput) => {
+      // 失败向上抛，由探讨区的表单就地显示原因（重名、空字段等）
+      await api.createCard(input)
+      await refreshCards()
+      setStatus(`已存入卡片：${input.name}`)
+    },
+    [refreshCards],
+  )
+
   const generate = useCallback(async () => {
     if (!activeFile || !selection || !selection.text.trim()) {
       setCandidateError('请先在正文里选中一段文字')
@@ -421,7 +480,15 @@ export default function App() {
 
     try {
       await api.streamGenerate(
-        { mode: runMode, selection: selection.text, before, after, instruction, file: activeFile },
+        {
+          mode: runMode,
+          selection: selection.text,
+          before,
+          after,
+          instruction,
+          file: activeFile,
+          cards: selectedCards.map(({ name, role, summary }) => ({ name, role, summary })),
+        },
         (event) => {
           if (token !== generationTokenRef.current) return
 
@@ -456,7 +523,7 @@ export default function App() {
         setGenerating(false)
       }
     }
-  }, [activeFile, selection, instruction, generating, accepting, restoring])
+  }, [activeFile, selection, instruction, generating, accepting, restoring, selectedCards])
 
   const accept = useCallback(async () => {
     if (
@@ -764,6 +831,12 @@ export default function App() {
           onRefreshOutline={() => void refreshOutline()}
           onOpenChapter={(file) => openChapterAt(file)}
           onJumpHeading={openChapterAt}
+          cards={cards}
+          cardsLoading={cardsLoading}
+          cardsError={cardsError}
+          selectedCards={new Set(pickedCards)}
+          onToggleCard={toggleCard}
+          onRefreshCards={() => void refreshCards()}
         />
 
         <section className="pane pane-center">
@@ -811,6 +884,9 @@ export default function App() {
           docText={doc}
           file={activeFile}
           instruction={instruction}
+          selectedCards={selectedCards}
+          onRemoveCard={(file) => setPickedCards((prev) => prev.filter((item) => item !== file))}
+          onCreateCard={createCard}
           onInstructionChange={setInstruction}
           candidate={candidate}
           onCandidateChange={setCandidate}

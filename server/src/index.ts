@@ -1,8 +1,9 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { config, ensureWorkspaceDir, hasApiKey } from './config'
+import { config, ensureStudioDir, ensureWorkspaceDir, hasApiKey } from './config'
 import { aiRouter } from './routes/ai'
+import { cardsRouter } from './routes/cards'
 import { chatRouter } from './routes/chat'
 import { filesRouter } from './routes/files'
 import { outlineRouter } from './routes/outline'
@@ -11,6 +12,7 @@ import { getStyleContext } from './services/style'
 
 try {
   ensureWorkspaceDir()
+  ensureStudioDir()
 } catch (error) {
   console.error(`[server] 无法创建正文目录：${config.workspaceDir}`)
   console.error(error)
@@ -38,6 +40,7 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api/files', filesRouter)
 app.use('/api/outline', outlineRouter)
+app.use('/api/cards', cardsRouter)
 app.use('/api/ai/chat', chatRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/style', styleRouter)

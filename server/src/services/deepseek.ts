@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import { config, hasApiKey } from '../config'
-import { buildPromptMessages, type WorkMode } from './prompts'
+import { buildPromptMessages, type CardPromptInput, type WorkMode } from './prompts'
 
 export class DeepseekError extends Error {
   readonly code: string
@@ -75,6 +75,8 @@ export interface GenerateParams {
   after?: string
   instruction?: string
   file?: string
+  /** 用户在卡片流里勾选的人物设定，前端传内容，后端不读文件 */
+  cards?: CardPromptInput[]
 }
 
 /**

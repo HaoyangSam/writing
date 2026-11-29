@@ -1,4 +1,4 @@
-import type { FileMeta, OutlineChapter } from '../api/client'
+import type { CardRecord, FileMeta, OutlineChapter } from '../api/client'
 import { CardStream } from './CardStream'
 import { FileList } from './FileList'
 import { OutlineTree } from './OutlineTree'
@@ -21,6 +21,13 @@ interface SidebarProps {
   onRefreshOutline: () => void
   onOpenChapter: (file: string) => void
   onJumpHeading: (file: string, line: number) => void
+
+  cards: CardRecord[]
+  cardsLoading: boolean
+  cardsError: string | null
+  selectedCards: Set<string>
+  onToggleCard: (card: CardRecord) => void
+  onRefreshCards: () => void
 }
 
 const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
@@ -83,7 +90,14 @@ export function Sidebar(props: SidebarProps) {
         </div>
 
         <div className="side-view" hidden={tab !== 'cards'}>
-          <CardStream />
+          <CardStream
+            cards={props.cards}
+            loading={props.cardsLoading}
+            error={props.cardsError}
+            selected={props.selectedCards}
+            onToggle={props.onToggleCard}
+            onRefresh={props.onRefreshCards}
+          />
         </div>
       </div>
     </aside>

@@ -1,12 +1,133 @@
-export function CardStream() {
+import { useMemo, useState } from 'react'
+import {
+  CARD_ROLE_FALLBACK,
+  CARD_ROLE_PRESETS,
+  MAX_PROMPT_CARDS,
+  displayRole,
+  type CardRecord,
+} from '../api/client'
+
+interface CardStreamProps {
+  cards: CardRecord[]
+  loading: boolean
+  error: string | null
+  /** 已勾选、将注入下一次生成的文件名集合 */
+  selected: Set<string>
+  /** 达到上限时禁止继续勾选，由父层判断后提示 */
+  onToggle: (card: CardRecord) => void
+  onRefresh: () => void
+}
+
+const ROLE_ORDER = [...CARD_ROLE_PRESETS, CARD_ROLE_FALLBACK]
+
+/**
+ * 卡片流：只读列表 + 勾选注入。
+ * 编辑与删除留给 S2——现在能在探讨区建卡、在文件里改卡，够了。
+ */
+export function CardStream({ cards, loading, error, selected, onToggle, onRefresh }: CardStreamProps) {
+  const [expanded, setExpanded] = useState<string | null>(null)
+
+  const groups = useMemo(() => {
+    const buckets = new Map<string, CardRecord[]>()
+    for (const role of ROLE_ORDER) buckets.set(role, [])
+    for (const card of cards) {
+      const key = displayRole(card.role)
+      const bucket = buckets.get(key)
+      if (bucket) bucket.push(card)
+      else buckets.set(key, [card])
+    }
+    return [...buckets.entries()].filter(([, list]) => list.length > 0)
+  }, [cards])
+
   return (
-    <div className="side-empty">
-      <div className="side-empty-title">卡片流还没有数据源</div>
-      <p>
-        它要读 <code>studio/cards/</code> 下的 front-matter（人物、场景、设定）。
-        该目录与解析都还没落地，现在放任何假数据都会让这一栏变成装饰品。
-      </p>
-      <p>下一步先定卡片格式，再决定它在这里平铺还是分组。</p>
+    <div className="card-pane">
+      <div className="subbar">
+        <span className="subbar-label">
+          {loading ? '读取中…' : `${cards.length} 张卡片`}
+          {selected.size > 0 && <span className="subbar-sub"> · 已选 {selected.size}</span>}
+        </span>
+        <button className="btn tiny ghost" onClick={onRefresh} disabled={loading}>
+          刷新
+        </button>
+      </div>
+
+      {error && <div className="alert error compact">{error}</div>}
+
+      <div className="card-list">
+        {!loading && cards.length === 0 && (
+          <div className="side-empty">
+            <div className="side-empty-title">还没有卡片</div>
+            <p>
+              两条路：在右栏「AI 探讨」里聊出一条设定，点「存为卡片」；
+              或者直接往 <code>studio/cards/</code> 放一个带 front-matter 的 <code>.md</code>。
+            </p>
+            <p>勾选卡片后，下一次生成会把设定一起送进提示词——只有你勾的会进去。</p>
+          </div>
+        )}
+
+        {groups.map(([role, list]) => (
+          <div key={role} className="card-group">
+            <div className="card-group-head">
+              <span>{role}</span>
+              <span className="card-group-count">{list.length}</span>
+            </div>
+
+            {list.map((card) => {
+              const isOpen = expanded === card.file
+              const isSelected = selected.has(card.file)
+              const blocked = !isSelected && selected.size >= MAX_PROMPT_CARDS
+
+              return (
+                <div key={card.file} className={isSelected ? 'card-item selected' : 'card-item'}>
+                  <div className="card-row">
+                    <button
+                      type="button"
+                      className="card-main"
+                      onClick={() => setExpanded(isOpen ? null : card.file)}
+                      title={isOpen ? '收起' : '展开'}
+                    >
+                      <span className="card-name">{card.name}</span>
+                      {card.status && <span className="card-status">{card.status}</span>}
+                      <span className={isOpen ? 'card-summary open' : 'card-summary'}>
+                        {card.summary || '（没有一句话设定）'}
+                      </span>
+                    </button>
+
+                    <label
+                      className={blocked ? 'card-pick disabled' : 'card-pick'}
+                      title={
+                        blocked
+                          ? `一次最多注入 ${MAX_PROMPT_CARDS} 张，先取消一张`
+                          : isSelected
+                            ? '取消注入'
+                            : '注入到下一次生成'
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled={blocked}
+                        onChange={() => onToggle(card)}
+                      />
+                    </label>
+                  </div>
+
+                  {isOpen && (
+                    <div className="card-detail">
+                      <div className="card-detail-meta">
+                        {card.role || '未分类'}
+                        {card.bodyChars > 0 ? ` · 正文 ${card.bodyChars} 字` : ''}
+                        <code className="card-file">{card.file}</code>
+                      </div>
+                      {card.body.trim() && <div className="card-body">{card.body.trim()}</div>}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

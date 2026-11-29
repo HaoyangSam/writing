@@ -42,6 +42,9 @@ export const config = {
   workspaceDir,
   // 正文历史快照目录，跟随 workspace 配置；默认 <projectRoot>/workspace/.history。
   historyDir: resolve(workspaceDir, '.history'),
+  // 策划资产（卡片等）。与 workspace 平级：正文目录只放正文，别把卡片混进去。
+  studioDir: resolve(projectRoot, 'studio'),
+  cardsDir: resolve(projectRoot, 'studio', 'cards'),
   webDistDir: resolve(projectRoot, 'web', 'dist'),
   deepseek: {
     apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',
@@ -65,5 +68,12 @@ export function hasApiKey(): boolean {
 export function ensureWorkspaceDir(): void {
   if (!existsSync(config.workspaceDir)) {
     mkdirSync(config.workspaceDir, { recursive: true })
+  }
+}
+
+/** 卡片目录按需创建：老项目升级上来时 studio/ 可能还不存在。 */
+export function ensureStudioDir(): void {
+  if (!existsSync(config.cardsDir)) {
+    mkdirSync(config.cardsDir, { recursive: true })
   }
 }

@@ -133,10 +133,50 @@ const MODE_SPECS: Record<WorkMode, ModeSpec> = {
   },
 }
 
-/** 拼装系统提示：基础约束 → 任务定义 → （四维法则）→ 模式边界 → （风格边界与风格文本）。 */
-export function buildSystemPrompt(mode: WorkMode, style: StyleContext | null): string {
+/**
+ * 【人物设定｜硬事实】的拼装。
+ *
+ * 最后那句话是关键：不加它，模型会把卡片当"素材"硬塞，
+ * 改写结果里会突然多出一个没出场的人——等于从另一个入口重新引入设定污染。
+ */
+export interface CardPromptInput {
+  name: string
+  role?: string
+  summary: string
+}
+
+export const MAX_PROMPT_CARDS = 3
+const MAX_CARD_SUMMARY_IN_PROMPT = 300
+
+function buildCardBlock(cards: CardPromptInput[] | undefined): string {
+  if (!cards || cards.length === 0) return ''
+
+  const lines = cards.slice(0, MAX_PROMPT_CARDS).map((card) => {
+    const label = card.role?.trim() ? `（${card.role.trim()}）` : ''
+    return `- ${card.name}${label}：${card.summary.slice(0, MAX_CARD_SUMMARY_IN_PROMPT)}`
+  })
+
+  return [
+    '【人物设定｜硬事实，优先级高于任何风格与句式要求】',
+    ...lines,
+    '',
+    '以上设定不得改动：姓名、身份、关系与已发生的事实都不能变。',
+    '本次改写若未涉及该人物或设定，不要主动让它出场，也不要借它补写原文没有的情节。',
+  ].join('\n')
+}
+
+/** 拼装系统提示：基础约束 → 任务定义 → （人物设定）→ （四维法则）→ 模式边界 → （风格边界与风格文本）。 */
+export function buildSystemPrompt(
+  mode: WorkMode,
+  style: StyleContext | null,
+  cards?: CardPromptInput[],
+): string {
   const spec = MODE_SPECS[mode]
   const blocks = [BASE, spec.task]
+
+  const cardBlock = buildCardBlock(cards)
+  if (cardBlock) blocks.push(cardBlock)
+
   if (spec.useFourDimensions) blocks.push(FOUR_DIMENSIONS)
   if (spec.method) blocks.push(spec.method)
 
@@ -155,6 +195,7 @@ export interface PromptParams {
   after?: string
   instruction?: string
   file?: string
+  cards?: CardPromptInput[]
 }
 
 function buildMessages(params: PromptParams) {
@@ -178,7 +219,11 @@ function buildMessages(params: PromptParams) {
   return [
     {
       role: 'system' as const,
-      content: buildSystemPrompt(params.mode, spec.useStyle ? getStyleContext() : null),
+      content: buildSystemPrompt(
+        params.mode,
+        spec.useStyle ? getStyleContext() : null,
+        params.cards,
+      ),
     },
     { role: 'user' as const, content: user },
   ]
