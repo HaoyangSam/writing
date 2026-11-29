@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORK_MODES, type CardInput, type CardRecord, type WorkMode } from '../api/client'
+import { diffText } from '../diff'
 import { ChatPanel } from './ChatPanel'
+import { DiffView } from './DiffView'
 
 /** 从卡片「和它聊聊」递进来的一次性开场白，id 变化即视为新的一次。 */
 export interface ChatSeed {
@@ -34,6 +36,11 @@ interface CopilotPanelProps {
   onInstructionChange: (value: string) => void
   candidate: string
   onCandidateChange: (value: string) => void
+  /**
+   * 这次生成所替换的原文（选区）。有它才能算差异；为空表示没有可对比的底稿。
+   * 只用于对比显示，接受流程不读它——预览永远只是预览。
+   */
+  diffBase: string | null
   generating: boolean
   editable: boolean
   error: string | null
@@ -75,6 +82,7 @@ export function CopilotPanel({
   onInstructionChange,
   candidate,
   onCandidateChange,
+  diffBase,
   generating,
   editable,
   error,
@@ -121,6 +129,34 @@ export function CopilotPanel({
 
   const modeOption = WORK_MODES.find((item) => item.id === mode) ?? WORK_MODES[0]
   const candidateModeOption = WORK_MODES.find((item) => item.id === candidateMode) ?? null
+
+  /** 默认看差异：点生成就是为了看改了哪里，还要再点一下才亮是反直觉的 */
+  const [view, setView] = useState<'diff' | 'edit'>('diff')
+
+  // 换了一份底稿（新的一次生成）就回到差异视图，沿用上一次的选择没有意义
+  useEffect(() => {
+    setView('diff')
+  }, [diffBase])
+
+  /**
+   * 生成过程中不算差异：delta 每 110ms 来一次，逐帧跑 Myers 是在浪费主线程，
+   * 而这时作者的注意力在「它正在写」，不在「哪里改了」。停止后一次性算完。
+   */
+  const diff = useMemo(
+    () => (diffBase !== null && candidate.length > 0 && !generating ? diffText(diffBase, candidate) : null),
+    [diffBase, candidate, generating],
+  )
+
+  const showDiff = view === 'diff' && diff !== null
+
+  const diffSummary = (() => {
+    if (!diff) return ''
+    if (diff.identical) return '与原文一致'
+    if (diff.added === 0 && diff.removed === 0) return '只动了空白'
+    const granularity =
+      diff.granularity === 'line' ? ' · 按行' : diff.granularity === 'replace' ? ' · 整段替换' : ''
+    return `改动 ${diff.chunks} 处 · +${diff.added} / −${diff.removed} 字${granularity}`
+  })()
 
   return (
     <aside className="pane pane-right">
@@ -238,21 +274,55 @@ export function CopilotPanel({
         </div>
       )}
 
+      {diffBase !== null && (candidate.length > 0 || generating) && (
+        <div className="candidate-view-bar">
+          {generating ? (
+            <span className="diff-summary">生成中，结束后显示差异</span>
+          ) : (
+            <>
+              <div className="view-toggle" role="group" aria-label="候选区视图">
+                <button
+                  type="button"
+                  className={view === 'diff' ? 'active' : ''}
+                  onClick={() => setView('diff')}
+                  title="只读：标出这一段被改成了什么"
+                >
+                  差异
+                </button>
+                <button
+                  type="button"
+                  className={view === 'edit' ? 'active' : ''}
+                  onClick={() => setView('edit')}
+                  title="在候选区直接微调；接受流程不变"
+                >
+                  编辑
+                </button>
+              </div>
+              <span className={diff?.identical ? 'diff-summary same' : 'diff-summary'}>{diffSummary}</span>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="candidate-body">
-        <textarea
-          ref={bodyRef}
-          className="candidate-input"
-          value={candidate}
-          onChange={(event) => onCandidateChange(event.target.value)}
-          onScroll={handleScroll}
-          readOnly={!editable || generating}
-          placeholder={
-            generating
-              ? '正在生成…'
-              : '生成的内容会出现在这里。生成结束后可以直接在这一栏修改，再点「接受并写入」。'
-          }
-          spellCheck={false}
-        />
+        {showDiff && diff ? (
+          <DiffView result={diff} />
+        ) : (
+          <textarea
+            ref={bodyRef}
+            className="candidate-input"
+            value={candidate}
+            onChange={(event) => onCandidateChange(event.target.value)}
+            onScroll={handleScroll}
+            readOnly={!editable || generating}
+            placeholder={
+              generating
+                ? '正在生成…'
+                : '生成的内容会出现在这里。生成结束后可以直接在这一栏修改，再点「接受并写入」。'
+            }
+            spellCheck={false}
+          />
+        )}
       </div>
 
       <div className="candidate-foot">

@@ -561,6 +561,15 @@ export default function App() {
     [dirty, files, loadFile, refreshCards, refreshFiles, refreshOutline],
   )
 
+  /**
+   * 候选区差异视图的底稿：这次生成要替换掉的那段原文。
+   * 必须 memo：每次渲染都重新 slice 会得到一个「新字符串」，候选区那边会误以为换了底稿而重置视图。
+   */
+  const diffBase = useMemo(
+    () => (snapshot ? snapshot.doc.slice(snapshot.from, snapshot.to) : null),
+    [snapshot],
+  )
+
   const selectedCards = useMemo(
     () =>
       pickedCards
@@ -1503,6 +1512,7 @@ export default function App() {
           onInstructionChange={setInstruction}
           candidate={candidate}
           onCandidateChange={setCandidate}
+          diffBase={diffBase}
           generating={generating}
           editable={Boolean(snapshot)}
           error={candidateError}

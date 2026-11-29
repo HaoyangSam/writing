@@ -485,6 +485,90 @@ body {
   caret-color: #6ea8fe;
 }
 
+/* ---------- 候选区差异视图 ---------- */
+.candidate-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 6px;
+  min-height: 22px;
+}
+
+.view-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.view-toggle button {
+  border: 0;
+  padding: 2px 9px;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.view-toggle button:hover {
+  color: var(--text);
+}
+
+.view-toggle button.active {
+  background: rgba(110, 168, 254, 0.16);
+  color: var(--text);
+}
+
+.diff-summary {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-summary.same {
+  color: #7ee2a8;
+  opacity: 0.85;
+}
+
+.diff-view {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  caret-color: transparent;
+}
+
+/* 暗底上的增删：够醒目，但不扎眼。删除用暗红 + 细删除线，插入用暗绿 */
+.diff-ins {
+  background: rgba(63, 185, 80, 0.18);
+  border-radius: 3px;
+  color: #9fe7ba;
+}
+
+.diff-del {
+  background: rgba(248, 81, 73, 0.14);
+  border-radius: 3px;
+  color: #ffa7a0;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: rgba(255, 167, 160, 0.55);
+}
+
 .candidate-foot {
   flex: 0 0 auto;
   display: flex;
