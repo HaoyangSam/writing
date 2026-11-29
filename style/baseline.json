@@ -1,0 +1,6 @@
+{
+  "purpose": "防漂移锚点，不参与写作指导",
+  "source": "samples/source.txt",
+  "avgSentenceLength": 20.21,
+  "dialogueRatioPercent": 28.12
+}

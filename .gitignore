@@ -1,0 +1,53 @@
+# ===== 依赖与构建产物 =====
+node_modules/
+web/dist/
+server/dist/
+
+# ===== 密钥与本地配置（绝对不提交）=====
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ===== 日志 / 缓存 / 临时文件 =====
+*.log
+npm-debug.log*
+.tmp/
+*.tmp
+*.bak
+
+# ===== 编辑器 / 操作系统 =====
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 版权样本：只留本地，不进入 Git =====
+samples/*
+!samples/README.md
+
+# ===== 风格产物：含原文摘录，只留本地 =====
+style/*
+!style/README.md
+!style/baseline.json
+
+# 多套文风源文件同样含原文摘录，默认本地保存
+styles/*
+!styles/README.md
+
+# ===== 正文：默认纳入版本管理 =====
+# 不写 workspace/ 全局忽略，所有 .md 默认备份。
+# 临时稿统一用 _scratch- 前缀；以下规则兼容现有测试文件。
+workspace/_scratch-*.md
+workspace/测试*.md
+workspace/*测试*.md
+workspace/接口验证*.md
+workspace/临时*.md
+workspace/草稿*.md

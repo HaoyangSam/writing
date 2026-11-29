@@ -1,0 +1,27 @@
+{
+  "name": "writing-workbench",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "本地优先的全品类 AI 写作工作台",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,green \"npm run dev -w server\" \"npm run dev -w web\"",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "extract:style": "node scripts/call-ai-extract.cjs",
+    "extract:style:examples": "node scripts/call-ai-extract.cjs --examples-only --per-piece",
+    "analyze:style": "node scripts/analyze-style.cjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

@@ -1,0 +1,67 @@
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, isAbsolute, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import dotenv from 'dotenv'
+
+// 本文件位于 server/src/config.ts，向上两级即项目根。
+const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const projectRoot = resolve(serverDir, '..')
+
+// 显式指定 .env 路径，不依赖 process.cwd()。
+dotenv.config({ path: resolve(serverDir, '.env') })
+
+function readPort(raw: string | undefined, fallback: number): number {
+  const port = Number(raw ?? fallback)
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`无效的端口配置: ${String(raw)}`)
+  }
+  return port
+}
+
+function resolveWorkspaceDir(raw: string | undefined): string {
+  const value = raw?.trim()
+  if (!value) return resolve(projectRoot, 'workspace')
+  return isAbsolute(value) ? value : resolve(projectRoot, value)
+}
+
+function readPositiveInt(raw: string | undefined, fallback: number, label: string): number {
+  const value = Number(raw ?? fallback)
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`无效的 ${label} 配置: ${String(raw)}`)
+  }
+  return value
+}
+
+const workspaceDir = resolveWorkspaceDir(process.env.WORKSPACE_DIR)
+
+export const config = {
+  // 故意写死回环地址，不提供 env 覆盖入口：本地写作库不应暴露到局域网。
+  host: '127.0.0.1',
+  port: readPort(process.env.SERVER_PORT, 8787),
+  projectRoot,
+  workspaceDir,
+  webDistDir: resolve(projectRoot, 'web', 'dist'),
+  deepseek: {
+    apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',
+    baseURL: process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com',
+    model: process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat',
+  },
+  style: {
+    dir: resolve(projectRoot, 'style'),
+    summaryFile: resolve(projectRoot, 'style', 'style.md'),
+    examplesFile: resolve(projectRoot, 'style', 'examples.md'),
+    // 人工强制覆盖说明，优先级高于自动提取结果。
+    manualFile: resolve(workspaceDir, 'style.md'),
+    maxChars: readPositiveInt(process.env.STYLE_MAX_CHARS, 2500, 'STYLE_MAX_CHARS'),
+  },
+}
+
+export function hasApiKey(): boolean {
+  return config.deepseek.apiKey.length > 0
+}
+
+export function ensureWorkspaceDir(): void {
+  if (!existsSync(config.workspaceDir)) {
+    mkdirSync(config.workspaceDir, { recursive: true })
+  }
+}
