@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { DeepseekError, assertConfigured, streamRewrite } from '../services/deepseek'
+import { DEFAULT_WORK_MODE, isWorkMode } from '../services/prompts'
 
 export const aiRouter = Router()
 
@@ -25,6 +26,13 @@ aiRouter.post('/generate', async (req, res) => {
   const after = typeof body.after === 'string' ? body.after : ''
   const instruction = typeof body.instruction === 'string' ? body.instruction.slice(0, MAX_INSTRUCTION) : ''
   const file = typeof body.file === 'string' ? body.file.slice(0, MAX_FILE_LABEL) : ''
+
+  // 模式是契约参数：缺省按文学重构处理，显式传了不认识的值就报错，不做静默降级。
+  if (body.mode !== undefined && body.mode !== null && !isWorkMode(body.mode)) {
+    res.status(400).json({ error: { code: 'INVALID_MODE', message: '未知的工作模式' } })
+    return
+  }
+  const mode = isWorkMode(body.mode) ? body.mode : DEFAULT_WORK_MODE
 
   // Key 缺失属于“可预期错误”，在建立流之前用 503 JSON 返回，前端更容易处理。
   try {
@@ -63,7 +71,10 @@ aiRouter.post('/generate', async (req, res) => {
   }, HEARTBEAT_MS)
 
   try {
-    for await (const chunk of streamRewrite({ selection, before, after, instruction, file }, controller.signal)) {
+    for await (const chunk of streamRewrite(
+      { mode, selection, before, after, instruction, file },
+      controller.signal,
+    )) {
       if (chunk.type === 'delta') {
         send({ type: 'delta', text: chunk.text })
       } else if (chunk.type === 'truncated') {

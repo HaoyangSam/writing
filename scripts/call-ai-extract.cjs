@@ -4,7 +4,7 @@
  *
  * 用途：让模型直接精读原文，产出风格文件。
  *   - 默认：分析文风 + 2 段示例 -> style/style.md
- *   - --examples-only：只重挑示例（可配合 --per-piece 每篇各一段）-> style/examples.md
+ *   - --examples-only：只重挑示例 -> style/examples.md；加 --per-piece 则先判定篇目再逐篇各挑一段
  *   - --align-only：不调 API，把已有文件里的引用块回填为原文精确切片
  *
  * 依赖：仅 Node 内置模块与全局 fetch（Node 18+），不引入任何第三方包。
@@ -29,7 +29,7 @@ const STYLE_SYSTEM_PROMPT = [
 const STYLE_USER_PROMPT = [
   "你是一个顶级文学编辑，请分析以下文本的独特文风。",
   "总结其叙事视角、句式节奏、对话特征、修辞习惯、情绪基调。",
-  "并严格从文中挑选 2 段最具代表性的原文作为示例。",
+  "并严格从文中挑选 2–3 段最具代表性的原文作为示例。",
   "输出格式为 Markdown。",
 ].join("\n");
 
@@ -40,14 +40,27 @@ const EXAMPLES_SYSTEM_PROMPT = [
   "不要输出整体分析，不要寒暄，不要额外章节。",
 ].join("\n");
 
+// 默认策略：整份文本整体挑 2–3 段，不假设文本由多篇构成。
 const EXAMPLES_USER_PROMPT = [
-  "你是一个顶级文学编辑。下面这份文本是一个短篇合集，至少包含两篇独立作品（无标题，可按主要人物区分）。",
-  "请严格从原文中为每一篇各挑选一段最具代表性的段落作为示例，共 2 段（若你判断不止两篇，以两篇主要作品为准）。",
+  "你是一个顶级文学编辑。下面是一份文本。",
+  "请严格从原文中挑选 2–3 段最具风格代表性的段落作为示例。",
   "硬性要求：",
   "1. 必须逐字摘录，不得改写、扩写、拼接或自行创作；",
-  "2. 每段前用一句话说明它体现了什么文风特征，并标注所属篇目（用主要人物代称，如“沛君篇”“高老夫子篇”）；",
+  "2. 每段前用一句话说明它体现了什么文风特征；若文本明显包含多个独立篇目，请标注所属篇目（用该篇的主要人物或场景代称，不要臆造标题）；",
   "3. 示例必须放在引用块（> ）中；",
-  "4. 只输出两段示例及其说明，不要重复整体分析，不要输出其他章节。",
+  "4. 只输出示例及其说明，不要输出整体分析，不要输出其他章节。",
+  "输出 Markdown。",
+].join("\n");
+
+// --per-piece：先自行判定篇目数量，再逐篇各挑一段。不预设篇数，也不写死任何篇名。
+const EXAMPLES_PER_PIECE_PROMPT = [
+  "你是一个顶级文学编辑。下面这份文本可能包含多个独立篇目（通常无标题，可按主要人物或场景区分）。",
+  "请先判断文本包含几个独立篇目，再为每一个篇目各挑选一段最具代表性的段落作为示例。",
+  "硬性要求：",
+  "1. 必须逐字摘录，不得改写、扩写、拼接或自行创作；",
+  "2. 每段前用一句话说明它体现了什么文风特征，并标注所属篇目（用该篇的主要人物或场景代称，不要臆造标题）；",
+  "3. 示例必须放在引用块（> ）中；",
+  "4. 只输出各篇示例及其说明，不要重复整体分析，不要输出其他章节。",
   "输出 Markdown。",
 ].join("\n");
 
@@ -372,11 +385,17 @@ async function main() {
   const sliced = sliceAtParagraph(raw, opts.maxChars);
 
   const system = opts.examplesOnly ? EXAMPLES_SYSTEM_PROMPT : STYLE_SYSTEM_PROMPT;
-  const userPrompt = opts.examplesOnly ? EXAMPLES_USER_PROMPT : STYLE_USER_PROMPT;
+  const userPrompt = opts.examplesOnly
+    ? opts.perPiece
+      ? EXAMPLES_PER_PIECE_PROMPT
+      : EXAMPLES_USER_PROMPT
+    : STYLE_USER_PROMPT;
   const prompt = `${userPrompt}\n\n以下是原文：\n\n${sliced.text}`;
 
   console.log(
-    `[..] 正在调用 ${model}（${opts.examplesOnly ? "仅示例" : "文风分析"}，送入 ${sliced.text.length} 字符，截断=${sliced.truncated ? "是" : "否"}）`
+    `[..] 正在调用 ${model}（${
+      opts.examplesOnly ? (opts.perPiece ? "仅示例·每篇各一段" : "仅示例·整体挑选") : "文风分析"
+    }，送入 ${sliced.text.length} 字符，截断=${sliced.truncated ? "是" : "否"}）`
   );
 
   let result;
@@ -397,7 +416,7 @@ async function main() {
   const meta = {
     generatedAt: new Date().toISOString(),
     mode: opts.examplesOnly ? "examples-only" : "style-analysis",
-    perPiece: opts.examplesOnly ? true : false,
+    perPiece: opts.examplesOnly ? opts.perPiece : false,
     model,
     baseURLHost: (() => {
       try {

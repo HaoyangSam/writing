@@ -19,8 +19,15 @@ const ALGORITHM_VERSION = 'style-analyzer/0.1.0'
 
 // 句子边界：中文与英文句末标点，连续标点（如“……”）合并为一个边界
 const SENTENCE_BOUNDARY = /[。！？!?…]+/
-// 对白：直双引号配对。样本实测为 U+0022，中文弯引号数量为 0。
-const DIALOGUE_PATTERN = /"([^"]*)"/g
+/**
+ * 对白引号：直双引号 "..."、中文弯双引号 “...” 与直角引号 「...」。
+ * 三种都要认。只认其中一种时，换一种引号风格的文本对白比例会直接归零。
+ */
+const DIALOGUE_STYLES = [
+  { name: 'straight-double-quote', open: '"', close: '"', pattern: /"([^"]*)"/g },
+  { name: 'curly-double-quote', open: '\u201C', close: '\u201D', pattern: /\u201C([^\u201D]*)\u201D/g },
+  { name: 'corner-bracket', open: '\u300C', close: '\u300D', pattern: /\u300C([^\u300D]*)\u300D/g },
+]
 
 // 常见功能词，仅用于额外输出一版“实词”榜单，原始榜单仍完整保留
 const STOPWORDS = new Set([
@@ -99,6 +106,39 @@ function splitSentences(paragraph) {
     .filter((part) => part.length > 0)
 }
 
+/** 按三种引号风格分别提取对白内容，并判断是否存在未闭合引号。 */
+function collectDialogues(text) {
+  const byStyle = {}
+  let unclosed = false
+
+  for (const style of DIALOGUE_STYLES) {
+    style.pattern.lastIndex = 0
+    byStyle[style.name] = [...text.matchAll(style.pattern)].map((match) => match[1])
+
+    if (style.open === style.close) {
+      if (countChar(text, style.open) % 2 !== 0) unclosed = true
+    } else {
+      if (countChar(text, style.open) !== countChar(text, style.close)) unclosed = true
+    }
+  }
+
+  return { byStyle, unclosed }
+}
+
+function countChar(text, char) {
+  return text.split(char).length - 1
+}
+
+/** 段落里是否存在任意一种引号包裹的对白。 */
+function hasDialogue(text) {
+  return DIALOGUE_STYLES.some((style) => {
+    style.pattern.lastIndex = 0
+    const found = style.pattern.test(text)
+    style.pattern.lastIndex = 0
+    return found
+  })
+}
+
 function median(numbers) {
   if (numbers.length === 0) return 0
   const sorted = [...numbers].sort((a, b) => a - b)
@@ -156,26 +196,56 @@ function analyze(text, filePath, bytes) {
       sentences[0] || { text: '', length: 0, paragraph: 0 },
     )
 
-  // 对白：直双引号配对
+  // 对白：三种引号风格分别配对后汇总
   let dialogueChars = 0
   let dialogueParagraphs = 0
   let quotePairs = 0
   let quoteChars = 0
   const oddQuoteParagraphs = []
+  const stylePairs = {}
+  const styleChars = {}
+
+  for (const style of DIALOGUE_STYLES) {
+    stylePairs[style.name] = 0
+    styleChars[style.name] = 0
+    // 引号字符数（开引号 + 闭引号）；直双引号两端同一个字符
+    quoteChars +=
+      style.open === style.close
+        ? countChar(text, style.open)
+        : countChar(text, style.open) + countChar(text, style.close)
+  }
 
   for (const paragraph of paragraphInfos) {
-    const matches = [...paragraph.text.matchAll(DIALOGUE_PATTERN)]
-    const rawQuotes = (paragraph.text.match(/"/g) || []).length
-    quoteChars += rawQuotes
-    if (rawQuotes % 2 !== 0) oddQuoteParagraphs.push(paragraph.index)
-    quotePairs += matches.length
-    if (matches.length > 0) {
-      dialogueParagraphs += 1
-      for (const match of matches) {
-        dialogueChars += cleanLength(match[1])
-      }
+    const found = collectDialogues(paragraph.text)
+    if (found.unclosed) oddQuoteParagraphs.push(paragraph.index)
+
+    let paragraphPairs = 0
+    let paragraphChars = 0
+
+    for (const style of DIALOGUE_STYLES) {
+      const inner = found.byStyle[style.name]
+      if (inner.length === 0) continue
+      stylePairs[style.name] += inner.length
+      const chars = inner.reduce((sum, item) => sum + cleanLength(item), 0)
+      styleChars[style.name] += chars
+      paragraphPairs += inner.length
+      paragraphChars += chars
     }
+
+    quotePairs += paragraphPairs
+    dialogueChars += paragraphChars
+    if (paragraphPairs > 0) dialogueParagraphs += 1
   }
+
+  const usedQuoteStyles = DIALOGUE_STYLES.filter((style) => stylePairs[style.name] > 0).map(
+    (style) => style.name,
+  )
+  const quoteStyle =
+    usedQuoteStyles.length === 0
+      ? 'none'
+      : usedQuoteStyles.length === 1
+        ? usedQuoteStyles[0]
+        : 'mixed'
 
   // 标点
   const punctuationDetail = {}
@@ -281,7 +351,13 @@ function analyze(text, filePath, bytes) {
       ),
     },
     dialogue: {
-      quoteStyle: 'straight-double-quote',
+      quoteStyle,
+      styles: Object.fromEntries(
+        DIALOGUE_STYLES.map((style) => [
+          style.name,
+          { pairs: stylePairs[style.name], chars: styleChars[style.name] },
+        ]),
+      ),
       quoteChars,
       quotePairs,
       oddQuoteParagraphs,
@@ -326,9 +402,8 @@ function pickExamples(paragraphInfos, baseline, limit) {
         ? 1
         : 1 / (1 + Math.abs(paragraph.sentenceCount - 4))
 
-    const hasDialogue = DIALOGUE_PATTERN.test(paragraph.text)
-    DIALOGUE_PATTERN.lastIndex = 0
-    const dialogueScore = dialogueHeavy ? (hasDialogue ? 1 : 0.4) : 0.7
+    const hasDialogueParagraph = hasDialogue(paragraph.text)
+    const dialogueScore = dialogueHeavy ? (hasDialogueParagraph ? 1 : 0.4) : 0.7
 
     const hits = new Set()
     for (const word of tokenize(paragraph.text)) {
@@ -553,7 +628,7 @@ function main() {
     methods: {
       paragraph: '按非空行切分，trim 后为空的行丢弃',
       sentence: '以 。！？!?… 为界，连续标点合并；句长去除空白，不含句末标点，含句内标点',
-      dialogue: '段落内直双引号 "..." 配对，统计引号内非空白字符',
+      dialogue: '段落内配对识别直双引号 "..."、中文弯引号 “...” 与直角引号 「...」，统计引号内非空白字符',
       word: 'Intl.Segmenter(zh-CN, word)，过滤纯数字与标点',
       example: '段长接近均值 40%、句数 2-6 20%、对白覆盖 20%、实词命中 20%，段间隔 >= 5',
     },
