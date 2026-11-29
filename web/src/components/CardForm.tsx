@@ -235,7 +235,11 @@ export function CardForm({
               value={draft.summary}
               maxLength={MAX_SUMMARY}
               disabled={busy}
-              placeholder="六十七岁，右手三根手指没了，修表只用右手。"
+              placeholder={
+                seed
+                  ? '请用一句话精炼提炼其核心设定（禁止写入方法或示例）'
+                  : '六十七岁，右手三根手指没了，修表只用右手。'
+              }
               onChange={(event) => set('summary', event.target.value)}
             />
             <span className="field-hint">

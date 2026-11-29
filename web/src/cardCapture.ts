@@ -97,16 +97,26 @@ const METHOD_LABEL_HEAD = /^(?:写法|示例|关键|做法|要点|说明|原因|
 /**
  * 像不像方法论。
  *
- * 三种信号：两条以上的【】小节、三条以上的编号条目、两个以上的「写法/示例/关键」标签。
  * 划词时最常见的是**单条方法论**（一个【】里套三个标签），只数括号会漏，
- * 所以标签计数才是主信号。
+ * 所以标签计数才是主信号；再补上「第一，…第二，…」「方法一/方法二」这类没有
+ * 括号也没有标签的中文序数写法——它们同样是步骤，不是设定。
  */
 export function looksLikeMethod(text: string): boolean {
   const brackets = (text.match(/【/g) ?? []).length
   const numbered = (text.match(/^\s*(?:\d+|[一二三四五六七八九十]+)\s*[.、)．]/gm) ?? []).length
   const labels = (text.match(METHOD_LABEL_PATTERN) ?? []).length
   const head = METHOD_LABEL_HEAD.test(text.trim())
-  return brackets >= 2 || numbered >= 3 || labels >= 2 || head
+  const ordinals = (text.match(/第[一二三四五六七八九十][，、,.．]/g) ?? []).length
+  const named = (text.match(/方法[一二三四五六七八九十]/g) ?? []).length
+  return (
+    brackets >= 2 ||
+    numbered >= 3 ||
+    labels >= 2 ||
+    head ||
+    (brackets >= 1 && labels >= 1) ||
+    ordinals >= 2 ||
+    named >= 2
+  )
 }
 
 function nameFromLabel(flat: string): string | null {
@@ -165,9 +175,10 @@ export function draftFromFragment(fragment: string, lastUserText = ''): CardDraf
   const summary = method ? '' : flat.length <= SUMMARY_LIMIT ? flat : firstSentence(flat)
   const body = cleaned.length > SUMMARY_LIMIT || method ? cleaned : ''
 
-  const label = nameFromLabel(flat)
-  const bracket = label ? null : nameFromBracket(flat)
-  const quote = label || bracket ? null : nameFromQuote(flat)
+  // 方法论的小标题（【口癖】、【一、…】）和里面的台词都不是名字，只从用户原话里找主体
+  const label = method ? null : nameFromLabel(flat)
+  const bracket = label || method ? null : nameFromBracket(flat)
+  const quote = label || bracket || method ? null : nameFromQuote(flat)
   const user = label || bracket || quote ? null : nameFromUser(lastUserText)
 
   const name = label ?? bracket ?? quote ?? user ?? ''
