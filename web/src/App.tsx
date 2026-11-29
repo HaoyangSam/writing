@@ -15,6 +15,14 @@ type Banner = { type: 'error' | 'warn'; text: string } | null
 
 const MODE_STORAGE_KEY = 'writing.workMode'
 
+/** 状态栏上的缓存命中率：把不可见的成本变成一眼能看到的数字。 */
+function formatUsage(usage: api.UsageInfo): string {
+  const total = usage.cacheHitTokens + usage.cacheMissTokens
+  if (total <= 0) return `输入 ${usage.promptTokens} tok`
+  const percent = Math.round((usage.cacheHitTokens / total) * 100)
+  return `缓存 ${percent}% · 入 ${usage.promptTokens} / 出 ${usage.completionTokens}`
+}
+
 /** 记住上次选择的工作模式；localStorage 不可用时静默回落到默认模式。 */
 function readStoredMode(): api.WorkMode {
   try {
@@ -45,6 +53,8 @@ export default function App() {
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null)
   const [status, setStatus] = useState('就绪')
   const [banner, setBanner] = useState<Banner>(null)
+  /** 上一次生成的用量，用来在状态栏显示缓存命中率；测试缓存是否真的生效 */
+  const [usage, setUsage] = useState<api.UsageInfo | null>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyEntries, setHistoryEntries] = useState<api.HistoryEntry[]>([])
@@ -499,6 +509,13 @@ export default function App() {
             truncatedFlag = true
             setTruncated(true)
             setStatus('生成中断，可检查后接受')
+          } else if (event.type === 'usage') {
+            setUsage({
+              promptTokens: event.promptTokens,
+              completionTokens: event.completionTokens,
+              cacheHitTokens: event.cacheHitTokens,
+              cacheMissTokens: event.cacheMissTokens,
+            })
           } else if (event.type === 'done') {
             setGenerating(false)
             setStatus(truncatedFlag ? '生成中断，等待处理' : '生成完成，等待接受')
@@ -908,6 +925,7 @@ export default function App() {
         <span className="statusbar-left">{status}</span>
         <span className="statusbar-right">
           {focusMode && <span className="statusbar-hint">专注模式 · Esc 退出</span>}
+          {usage && <span className="statusbar-hint">{formatUsage(usage)}</span>}
           {hasApiKey === false ? 'API Key 未配置' : hasApiKey === true ? 'API 就绪' : ''}
         </span>
       </footer>

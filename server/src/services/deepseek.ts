@@ -80,10 +80,20 @@ export interface GenerateParams {
 }
 
 /**
- * 流式产出：delta 为增量文本；truncated 表示模型因 finish_reason=length 被截断。
+ * 流式产出：delta 为增量文本；truncated 表示模型因 finish_reason=length 被截断；
+ * usage 是最后一个 chunk 才会带的用量（含缓存命中），没有它就无法验证任何缓存指标。
  * 本模块不接触任何文件系统写操作。
  */
-export type StreamChunk = { type: 'delta'; text: string } | { type: 'truncated' }
+export type StreamChunk =
+  | { type: 'delta'; text: string }
+  | { type: 'truncated' }
+  | {
+      type: 'usage'
+      promptTokens: number
+      completionTokens: number
+      cacheHitTokens: number
+      cacheMissTokens: number
+    }
 
 /** 只收纯文本轮次：当前不接 tools，也不接受客户端伪造 system 之外的角色。 */
 export interface ChatTurn {
@@ -137,6 +147,8 @@ export async function* streamCompletion(
           model: config.deepseek.model,
           messages,
           stream: true,
+          // 不开这个，usage 不会返回：缓存命中率就成了不可验证的口号
+          stream_options: { include_usage: true },
         },
         { signal: controller.signal },
       )
@@ -154,6 +166,26 @@ export async function* streamCompletion(
 
         if (choice?.finish_reason === 'length') {
           truncated = true
+        }
+
+        // DeepSeek 在标准 usage 之外多给两个缓存字段，SDK 类型里没有，取出来就行
+        const usage = chunk.usage as
+          | {
+              prompt_tokens?: number
+              completion_tokens?: number
+              prompt_cache_hit_tokens?: number
+              prompt_cache_miss_tokens?: number
+            }
+          | undefined
+
+        if (usage) {
+          yield {
+            type: 'usage',
+            promptTokens: usage.prompt_tokens ?? 0,
+            completionTokens: usage.completion_tokens ?? 0,
+            cacheHitTokens: usage.prompt_cache_hit_tokens ?? 0,
+            cacheMissTokens: usage.prompt_cache_miss_tokens ?? 0,
+          }
         }
       }
     } catch (error) {

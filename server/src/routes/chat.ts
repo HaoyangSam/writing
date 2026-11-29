@@ -117,6 +117,14 @@ chatRouter.post('/', async (req, res) => {
         channel.send({ type: 'delta', text: chunk.text })
       } else if (chunk.type === 'truncated') {
         channel.send({ type: 'truncated' })
+      } else if (chunk.type === 'usage') {
+        channel.send({
+          type: 'usage',
+          promptTokens: chunk.promptTokens,
+          completionTokens: chunk.completionTokens,
+          cacheHitTokens: chunk.cacheHitTokens,
+          cacheMissTokens: chunk.cacheMissTokens,
+        })
       }
     }
     channel.send({ type: 'done' })

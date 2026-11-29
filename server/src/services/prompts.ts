@@ -165,7 +165,13 @@ function buildCardBlock(cards: CardPromptInput[] | undefined): string {
   ].join('\n')
 }
 
-/** 拼装系统提示：基础约束 → 任务定义 → （人物设定）→ （四维法则）→ 模式边界 → （风格边界与风格文本）。 */
+/**
+ * 拼装系统提示：基础约束 → 任务定义 → （四维法则）→ 模式边界 → （风格边界与风格文本）→ （人物设定）。
+ *
+ * 人物设定（这次生成才有的动态内容）必须压在最后。
+ * DeepSeek 的缓存是前缀匹配：一旦动态内容插在中间，它后面的四维法则与整段风格文本
+ * 每次都会失效，缓存命中率会断崖式下跌。静态的往前放，动态的往后放，这不是风格问题，是钱。
+ */
 export function buildSystemPrompt(
   mode: WorkMode,
   style: StyleContext | null,
@@ -174,9 +180,6 @@ export function buildSystemPrompt(
   const spec = MODE_SPECS[mode]
   const blocks = [BASE, spec.task]
 
-  const cardBlock = buildCardBlock(cards)
-  if (cardBlock) blocks.push(cardBlock)
-
   if (spec.useFourDimensions) blocks.push(FOUR_DIMENSIONS)
   if (spec.method) blocks.push(spec.method)
 
@@ -184,6 +187,9 @@ export function buildSystemPrompt(
     blocks.push(STYLE_LOCK)
     blocks.push(style ? style.text : STYLE_MISSING)
   }
+
+  const cardBlock = buildCardBlock(cards)
+  if (cardBlock) blocks.push(cardBlock)
 
   return blocks.join('\n\n')
 }

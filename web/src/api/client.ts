@@ -140,9 +140,18 @@ export interface GenerateInput {
   cards?: Array<{ name: string; role: string; summary: string }>
 }
 
+/** 每次生成末尾的用量帧，用来验证缓存命中率——没有它，任何缓存指标都不可证伪。 */
+export interface UsageInfo {
+  promptTokens: number
+  completionTokens: number
+  cacheHitTokens: number
+  cacheMissTokens: number
+}
+
 export type StreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'truncated' }
+  | ({ type: 'usage' } & UsageInfo)
   | { type: 'done' }
   | { type: 'error'; code?: string; message?: string }
 
@@ -175,6 +184,7 @@ export type ChatEvent =
   | { type: 'meta'; context: ChatContextMeta }
   | { type: 'delta'; text: string }
   | { type: 'truncated' }
+  | ({ type: 'usage' } & UsageInfo)
   | { type: 'done' }
   | { type: 'error'; code?: string; message?: string }
 
