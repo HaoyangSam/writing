@@ -1633,6 +1633,14 @@ body {
   overflow-wrap: anywhere;
 }
 
+.card-dossier-hint {
+  margin-top: 4px;
+  padding-left: 8px;
+  font-size: 10px;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
 .card-dossier-foot {
   display: flex;
   justify-content: space-between;

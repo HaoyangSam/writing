@@ -149,6 +149,7 @@ export function CardStream({
                       <p className="card-dossier-summary">
                         {card.summary || '（没有一句话设定）'}
                       </p>
+                      <div className="card-dossier-hint">↑ 生成时只注入这一行，正文不进提示词</div>
 
                       {card.body.trim() && <div className="card-dossier-body">{card.body.trim()}</div>}
 

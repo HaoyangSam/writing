@@ -134,7 +134,11 @@ const MODE_SPECS: Record<WorkMode, ModeSpec> = {
 }
 
 /**
- * 【人物设定｜硬事实】的拼装。
+ * 【人物设定｜硬事实】的拼装。这一块放在**用户消息**里，不放系统提示：
+ *
+ * - 系统提示只留静态内容，缓存分子永远满格；
+ * - 设定必须贴着要改的字。实测放在系统末尾时，模型会"忠于原文"，
+ *   稿子写"伸出左手"、卡里写左手断指，它照抄左手；挪到用户消息后才会改成右手。
  *
  * 最后那句话是关键：不加它，模型会把卡片当"素材"硬塞，
  * 改写结果里会突然多出一个没出场的人——等于从另一个入口重新引入设定污染。
@@ -161,22 +165,21 @@ function buildCardBlock(cards: CardPromptInput[] | undefined): string {
     ...lines,
     '',
     '以上设定不得改动：姓名、身份、关系与已发生的事实都不能变。',
+    // 没有这一条，模型会为了"忠于原文"保留稿子里写错的肢体、称谓与身份。
+    // 实测：卡里写左手断指，原文写"用左手拧后盖"，三条里只有两条会改。
+    '原文与设定矛盾时必须改掉矛盾的细节，以设定为准：设定说这只手不能用，就不能出现这只手在干活的句子。',
     '本次改写若未涉及该人物或设定，不要主动让它出场，也不要借它补写原文没有的情节。',
   ].join('\n')
 }
 
 /**
- * 拼装系统提示：基础约束 → 任务定义 → （四维法则）→ 模式边界 → （风格边界与风格文本）→ （人物设定）。
+ * 拼装系统提示：基础约束 → 任务定义 → （四维法则）→ 模式边界 → （风格边界与风格文本）。
  *
- * 人物设定（这次生成才有的动态内容）必须压在最后。
- * DeepSeek 的缓存是前缀匹配：一旦动态内容插在中间，它后面的四维法则与整段风格文本
- * 每次都会失效，缓存命中率会断崖式下跌。静态的往前放，动态的往后放，这不是风格问题，是钱。
+ * 这里只有静态内容，一个字都不许随请求变化。DeepSeek 的缓存是前缀匹配，
+ * 动态内容一旦插进来，它后面的四维法则与整段风格文本每次都会失效——这不是风格问题，是钱。
+ * 人物设定曾经排在这里的末尾，后来被移到用户消息里，原因见 buildCardBlock。
  */
-export function buildSystemPrompt(
-  mode: WorkMode,
-  style: StyleContext | null,
-  cards?: CardPromptInput[],
-): string {
+export function buildSystemPrompt(mode: WorkMode, style: StyleContext | null): string {
   const spec = MODE_SPECS[mode]
   const blocks = [BASE, spec.task]
 
@@ -187,9 +190,6 @@ export function buildSystemPrompt(
     blocks.push(STYLE_LOCK)
     blocks.push(style ? style.text : STYLE_MISSING)
   }
-
-  const cardBlock = buildCardBlock(cards)
-  if (cardBlock) blocks.push(cardBlock)
 
   return blocks.join('\n\n')
 }
@@ -213,6 +213,10 @@ function buildMessages(params: PromptParams) {
 
   const user = [
     params.file ? `当前文件：${params.file}` : '',
+    // 设定贴着正文放：实测放在系统提示末尾时，模型会"忠于原文"保留稿子里的
+    // 错误设定（稿子写"伸出左手"，卡里写左手断指，它照抄左手）。
+    // 挪到用户消息里，离要改的字最近，冲突裁决才真的生效；系统提示顺带变成纯静态。
+    buildCardBlock(params.cards),
     before ? `【上文】\n${before}` : '',
     `【待处理选区】\n${params.selection}`,
     after ? `【下文】\n${after}` : '',
@@ -225,11 +229,7 @@ function buildMessages(params: PromptParams) {
   return [
     {
       role: 'system' as const,
-      content: buildSystemPrompt(
-        params.mode,
-        spec.useStyle ? getStyleContext() : null,
-        params.cards,
-      ),
+      content: buildSystemPrompt(params.mode, spec.useStyle ? getStyleContext() : null),
     },
     { role: 'user' as const, content: user },
   ]
