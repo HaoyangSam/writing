@@ -57,6 +57,7 @@
 - 禁止 `git add -A`；禁止提交 `.env`、`workspace/`、`studio/cards/*.md`、`studio/jobs|.inbox|reports`。
 - 禁止读取或打印 `server/.env` 中的 `DEEPSEEK_API_KEY`。
 - 禁止把教程当补丁：功能说不清就先改功能。
+- 禁止在 `.agent/` 交接包里写入密钥、正文、卡片内容或聊天原文。
 
 ## 6. 输出格式
 
