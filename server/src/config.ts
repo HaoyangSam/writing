@@ -45,6 +45,12 @@ export const config = {
   // 策划资产（卡片等）。与 workspace 平级：正文目录只放正文，别把卡片混进去。
   studioDir: resolve(projectRoot, 'studio'),
   cardsDir: resolve(projectRoot, 'studio', 'cards'),
+  /** 推演舱的任务记录，一个任务一个 JSON；重启后靠它把「运行中」纠正成「已中断」。 */
+  jobsDir: resolve(projectRoot, 'studio', 'jobs'),
+  /** 待审区：只收机器产物，人工资产不进这里。 */
+  inboxDir: resolve(projectRoot, 'studio', '.inbox'),
+  /** 已读归档：报告移到这里留档，不删除——下次推演要能对照「上次为什么否了这条」。 */
+  reportsDir: resolve(projectRoot, 'studio', 'reports'),
   webDistDir: resolve(projectRoot, 'web', 'dist'),
   deepseek: {
     apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',
@@ -73,7 +79,9 @@ export function ensureWorkspaceDir(): void {
 
 /** 卡片目录按需创建：老项目升级上来时 studio/ 可能还不存在。 */
 export function ensureStudioDir(): void {
-  if (!existsSync(config.cardsDir)) {
-    mkdirSync(config.cardsDir, { recursive: true })
+  for (const dir of [config.cardsDir, config.jobsDir, config.inboxDir, config.reportsDir]) {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true })
+    }
   }
 }

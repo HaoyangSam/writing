@@ -20,11 +20,16 @@
 ```text
 writing/
 ├─ workspace/                 # 正文目录，唯一数据源，初始为空
+├─ studio/                    # 策划资产与机器产物
+│  ├─ cards/                  # 卡片（+.history 快照 / .trash 回收站）
+│  ├─ jobs/                   # 推演任务记录，一个任务一个 JSON
+│  ├─ .inbox/                 # 待审报告（机器产物，只进这里）
+│  └─ reports/                # 已读归档：从 .inbox 移过来，不删除
 ├─ server/
 │  ├─ .env                    # API Key、端口、workspace 路径（不入库）
 │  └─ src/
 │     ├─ config.ts            # 环境变量解析、路径推导、回环绑定
-│     ├─ index.ts             # Express 启动、静态托管、全局错误处理
+│     ├─ index.ts             # Express 启动、静态托管、启动时纠正中断任务
 │     ├─ routes/files.ts      # 文件列表/读取/新建/写回，唯一正文落盘入口
 │     ├─ routes/outline.ts    # 只读大纲：扫正文标题，按章节序号排序
 │     ├─ routes/ai.ts         # SSE 生成流，不含任何 fs 写能力
@@ -37,15 +42,20 @@ writing/
 │     ├─ services/cardStore.ts # 卡片原子写、改前快照（5 份）、删除进回收站（50 个）
 │     ├─ services/demo.ts     # 演示沙盒：内容清单 + 哈希校验，只删没被改过的示例
 │     ├─ routes/demo.ts       # 演示状态 / 载入 / 清除
-│     ├─ services/limit.ts    # 全局并发闸门（2），满了 429，不排队
+│     ├─ services/limit.ts    # 全局并发闸门（2）：交互优先，批处理最多占 1 槽
+│     ├─ services/jobs.ts     # 推演任务状态机：落盘、串行队列、取消、重启恢复
+│     ├─ services/deduction.ts # 一致性检查的 Prompt 与单次补全调度
+│     ├─ services/inbox.ts    # 报告写盘（.inbox）、列表、读取、归档（reports）
+│     ├─ routes/jobs.ts       # 建任务 / 列表 / 取消
+│     ├─ routes/inbox.ts      # 待审列表 / 读报告 / 归档
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
-│     └─ services/deepseek.ts # SDK 封装、流式收帧、错误归一化
+│     └─ services/deepseek.ts # SDK 封装、流式收帧、一次性补全、错误归一化
 ├─ web/
 │  ├─ vite.config.ts          # dev 代理，生产由后端同源托管
 │  └─ src/
-│     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、专注模式
+│     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、推演轮询、专注模式
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / CardStream / CardForm / HistoryPanel
+│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / CardStream / CardForm / HistoryPanel / InboxPanel / InboxReader
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
@@ -54,13 +64,14 @@ writing/
 
 界面是单页的弹性三栏，没有页面路由，地址栏不承载状态。
 
-**左栏**物理位置固定，顶部三个视图轮换：
+**左栏**物理位置固定，顶部四个视图轮换：
 
 | 视图 | 内容 |
 | --- | --- |
 | 文件 | `workspace/` 下的 `.md`，按修改时间倒序；悬停行尾的 ✎ 可以就地改名（会顺带迁移卡片里的章节关联与历史目录） |
 | 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行；章节右侧的数字是「这一章挂了几张卡片」 |
 | 卡片流 | `studio/cards/` 下的人物与设定，按 role 分组，勾选后注入生成；可「只看本章」，也可一键把当前章挂到某张卡上 |
+| 待审 | 推演舱的报告。`检查本章` 让后台跑「单章 × 卡片一致性」，产物先进 `studio/.inbox/`，看完归档到 `studio/reports/` |
 
 大纲不是第二份文件，而是**从正文标题实时解析**出来的（`server/src/routes/outline.ts`）：跳过 YAML front-matter 与围栏代码块，只认 ATX 标题；章节序号支持「第三章」「第 12 章」「01-开篇」这类写法，中文数字会先转成数字再排序。
 
@@ -106,6 +117,20 @@ chapters:
 探讨也会带上**你勾选的卡片**（和生成注入的是同一批，同样只送一句话设定），拼在当次用户消息开头，历史轮次不重复贴。`meta` 帧回报卡片张数，界面显示"带 N 张人物设定"——设定有没有真送进去，看得见。卡片展开后的「和它聊聊」会切到探讨页、顺手勾上这张卡（已达 3 张会明说没勾），并预填一句开场白，但不替你发送。
 
 **专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
+
+## 推演舱（后台自查）
+
+「待审」页签是推演舱的唯一入口：点 `检查本章`，后端拿**这一章正文**去对**本章关联卡片**，只找直接打架的硬伤——卡片写左手断指、正文里那人用左手拧螺丝，这种。它不改正文、不改卡片、不写任何设定，只产出一份报告。
+
+三个约束是它成立的前提：
+
+1. **v1 只做单章 × 卡片一致性。** 全书时间线、战力对比要跨章摘要，是另一个量级的数据结构，留到 v2。先跑通最小闭环，比先画大饼有用。
+2. **任务状态任何时候都明确。** 任务记在 `studio/jobs/<jobId>.json`，状态 `queued → running → done | failed | cancelled`。本地 Node 没有守护进程，合盖、重启、改一行源码触发 `tsx` 热重载，任务都可能当场断掉——所以服务一启动就把上一个进程留下的 `running` 全部纠正成 `interrupted`（带错误码与 finishedAt），绝不允许界面上挂着一个"运行中"的幽灵任务。排队中的任务会在重启后自动继续。
+3. **批处理让位交互。** 信号量仍是 2，但批处理最多占 1 个槽，且只在"占完之后还剩一个空位"时才开跑。你正在改写时，推演舱拿不到槽，两秒后再试——它永远排在你后面。
+
+产物走待审：报告写到 `studio/.inbox/`，文件名 `YYYYMMDD_HHMMSS_consistency·<章名>.md`，front-matter 带 `kind / status / file / title / generatedAt / model / job / cards / summary`，正文第一行固定是 `结论：……`（≤40 字，直接当列表摘要）。看完点 `移入 reports/ 归档`，文件搬进 `studio/reports/`——**是移走留档，不是删除**。留着它，下次推演能对照"上次我为什么否了这条"。
+
+审校时卡片送 `summary` + 正传（最多 800 字/张，合计 4000 字）；生成时才只送 `summary`。不矛盾：查错要把设定看全，拿半份设定去查错等于没查。
 
 § 审校与导出暂时没有入口，后续以覆盖层形式叠在中间栏上，不新增页面。
 
@@ -340,6 +365,15 @@ workspace/.history/<完整文件名>/
 - [ ] 候选与原文一字不差时显示「与原文一致」；只改空格/换行时显示「只动了空白」
 - [ ] 差异视图是只读的：拖选能复制，但打不进字；「接受并写入」写的是候选文本，与看不看差异无关
 - [ ] 生成过程中不显示差异（显示「生成中，结束后显示差异」），结束后一次性算完，不在流式过程中卡顿
+- [ ] 左栏出现第 4 个页签「待审」；本章没挂卡片时 `检查本章` 置灰，并写清要去卡片流挂哪一章
+- [ ] 挂一张卡后点 `检查本章`：切到待审页，任务条显示「检查中 / 排队中」，跑完自动变成列表里的一份报告，无需手动刷新
+- [ ] 报告第一行的结论原样出现在列表摘要里；点开是覆盖层，`## 发现` 正常渲染，`Esc` 关闭且不会顺手退出专注模式
+- [ ] 报告只指出矛盾：正文与卡片在磁盘上的内容一个字都没变（对比 mtime）
+- [ ] 点 `移入 reports/ 归档`：`studio/.inbox/` 少一份、`studio/reports/` 多一份，待审角标跟着减
+- [ ] 任务跑着时把 `server/src/index.ts` 存一下（触发 `tsx` 热重载），重开页面该任务显示「上次被中断」而不是「检查中」，带错误原因与 `重试`
+- [ ] 排队/运行中点 `取消`，任务在 2 秒内变成 `cancelled`，且不产生报告
+- [ ] 正在生成改写时提交推演：任务停在「排队中」，改写结束后才开始跑（批处理让位交互）
+- [ ] `studio/jobs/`、`studio/.inbox/`、`studio/reports/` 均不在 `git status` 里
 
 ## 接口约定
 
@@ -365,6 +399,12 @@ workspace/.history/<完整文件名>/
 | POST | `/api/files/:name/rename` | 改名，body `{ "newName": "新名字.md", "expectedMtime": "...", "force": false }`；只搬文件不动内容，顺带搬历史目录（连快照前缀一起改）、迁移所有卡片里的 `chapters`；返回 `{ name, mtime, history, cards: { updated, skipped } }`；目标已存在 409 `FILE_EXISTS`，mtime 不匹配 409 `FILE_CONFLICT` |
 | POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张） |
 | POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards? }`；`cards` 与生成注入同一批（最多 3 张），拼在最后一条用户消息开头；帧序 `meta → delta* → (truncated) → done`，`meta` 带卡片张数 |
+| GET | `/api/jobs` | 推演任务列表（最新 50 个），按 `createdAt` 倒序；任务记录在 `studio/jobs/<jobId>.json` |
+| POST | `/api/jobs` | 对一章正文发起检查，body `{ "file": "第一章 起风.md" }`；只查 `chapters` 命中这一章的卡片，一张都没有返回 400 `NO_CARDS`；未完成任务的硬上限 10，超了 429 `JOB_QUEUE_FULL` |
+| POST | `/api/jobs/:id/cancel` | 取消：排队中直接标 `cancelled`；运行中 `abort` 上游请求，由执行者落盘 `cancelled`；已结束返回 409 `JOB_NOT_CANCELLABLE` |
+| GET | `/api/inbox` | 待审报告列表（最新 100 份），读 front-matter 得到 `kind / title / summary / cards / generatedAt` |
+| GET | `/api/inbox/:name` | 读取单份报告，返回 `{ item, content }`（`content` 已剥掉 front-matter） |
+| POST | `/api/inbox/:name/archive` | 已读归档：把文件从 `studio/.inbox/` 移到 `studio/reports/`，返回 `archivedTo`；**不删除** |
 
 SSE 帧格式：
 
@@ -412,6 +452,14 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `INVALID_CARD_CHAPTERS` | 400 | 关联章节不是数组、超过 200 条，或某项不是合法的单层 `.md` 文件名 |
 | `CARD_TOO_LARGE` | 413 | 卡片正文超过 64KB |
 | `INVALID_CARDS` | 400 | 注入的卡片超过 3 张，或缺 `name` / `summary` |
+| `NO_CARDS` | 400 | 这一章还没关联任何卡片，推演舱无设定可查 |
+| `JOB_QUEUE_FULL` | 429 | 已有 10 个未完成的推演任务在排队 |
+| `JOB_NOT_FOUND` | 404 | 任务编号不存在 |
+| `JOB_NOT_CANCELLABLE` | 409 | 任务已经结束（完成/失败/中断/取消），无法再取消 |
+| `JOB_FAILED` | 任务 JSON | 任务执行中的未知异常；具体原因看 `error.code` / `error.message` |
+| `INTERRUPTED` | 任务 JSON | 服务重启把上一个进程的 `running` 纠正为中断；没有产生报告，可直接重试 |
+| `INBOX_NOT_FOUND` | 404 | 待审报告不存在（可能已被归档） |
+| `INBOX_TOO_LARGE` | 413 | 报告超过 256KB 上限，不予预览 |
 | `AUTH_FAILED` | SSE `error` | Key 无效 |
 | `INSUFFICIENT_BALANCE` | SSE `error` | 账户余额不足 |
 | `RATE_LIMITED` | SSE `error` | 触发限流 |
@@ -422,7 +470,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 
 这七条是架构约束，不是建议。后续改动不得破坏：
 
-1. **AI 不碰写盘。** `routes/ai.ts` 与 `services/deepseek.ts` 不 import 任何 `fs` 写函数；正文写盘只集中在 `routes/files.ts`，`PUT` 与 `restore` 覆盖前都必须先成功创建快照，AI 侧没有任何落盘能力。
+1. **AI 不碰写盘。** `routes/ai.ts` 与 `services/deepseek.ts` 不 import 任何 `fs` 写函数；正文写盘只集中在 `routes/files.ts`，`PUT` 与 `restore` 覆盖前都必须先成功创建快照，AI 侧没有任何落盘能力。推演舱的产物由 `services/inbox.ts` 写入 `studio/.inbox/`，服务层只认这个目录，**永远不写 `workspace/`**——后台自查可以产出报告，但不能碰正文。
 2. **只绑回环。** `config.host` 写死 `127.0.0.1`，不提供环境变量覆盖入口；未启用 CORS，避免任意网页调用本地接口。
 3. **不自动保存。** 除「接受并写入」和手动 `Ctrl+S` 外，没有任何隐式写盘路径；关闭页面前请自行保存。
 4. **文件名白名单。** 只接受 `workspace/` 下单层 `.md`；含路径分隔符、盘符、`..`、Windows 保留名（`CON`、`PRN`、`AUX`、`NUL`、`COM1-9`、`LPT1-9`）的一律 400，且 `resolve` 后再做一次相对路径逃逸检查。
@@ -436,6 +484,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 - 版本历史在 `workspace/.history/`，每个文件最近 30 个快照；它被 Git 忽略，但复制 `workspace/` 时会一并带走。
 - 卡片的编辑快照在 `studio/cards/.history/<卡名>/`（每张 5 份），删掉的卡在 `studio/cards/.trash/`（最近 50 个）。两者同样被 Git 忽略；备份 `studio/` 即可带走，误删的卡直接从 `.trash/` 挪回去。
 - 卡片与章节的关联写在卡片自己的 front-matter 里，不是一份单独的索引——拷贝一张 `.md` 出去，关联跟着走。所以**在本工作台里给正文改名**（文件视图悬停 → ✎）会自动把 `chapters` 里的旧文件名换成新的，历史目录也跟着搬；但**在资源管理器里直接改名**，系统不会知道，卡片上的引用就会变成死链（界面上显示「已失效」，可以手动删）。
+- 推演舱的任务记录在 `studio/jobs/`（最多保留 200 条，只清终态），报告在 `studio/.inbox/`，归档后在 `studio/reports/`。三者都已 Git 忽略：报告里会摘录正文句子，和正文同性质。**归档不删除**——它是"上次为什么否了这条"的日志。
 - 备份：复制整个 `workspace/` 与 `studio/` 目录即可；配置另存 `server/.env`。
 - `node_modules/` 与 `web/dist/` 不需要备份，可由 `npm install` 和 `npm run build` 重建。
 

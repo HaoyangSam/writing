@@ -4,6 +4,7 @@ import { CardForm, type CardDraft } from './components/CardForm'
 import { CopilotPanel, type ChatSeed } from './components/CopilotPanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
 import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
+import { InboxReader } from './components/InboxReader'
 import { Sidebar, type SidebarTab } from './components/Sidebar'
 
 interface Snapshot {
@@ -119,6 +120,20 @@ export default function App() {
   const [demo, setDemo] = useState<api.DemoStatus | null>(null)
   const [demoBusy, setDemoBusy] = useState(false)
 
+  /** 推演舱：后台任务与待审报告。任务状态机在服务端，这里只是它的镜子。 */
+  const [jobs, setJobs] = useState<api.JobRecord[]>([])
+  const [inbox, setInbox] = useState<api.InboxItem[]>([])
+  const [inboxLoading, setInboxLoading] = useState(false)
+  const [inboxError, setInboxError] = useState<string | null>(null)
+  const [jobSubmitting, setJobSubmitting] = useState(false)
+  /** 正在看的报告：null = 关闭 */
+  const [inboxItem, setInboxItem] = useState<api.InboxItem | null>(null)
+  const [inboxContent, setInboxContent] = useState('')
+  const [inboxOpenLoading, setInboxOpenLoading] = useState(false)
+  const [inboxOpenError, setInboxOpenError] = useState<string | null>(null)
+  const [archiving, setArchiving] = useState(false)
+  const inboxTokenRef = useRef(0)
+
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
@@ -186,6 +201,28 @@ export default function App() {
       // 演示状态读不到不影响正事，静默降级为「不提供入口」
       setDemo(null)
       return null
+    }
+  }, [])
+
+  const refreshJobs = useCallback(async (): Promise<void> => {
+    try {
+      const data = await api.fetchJobs()
+      setJobs(data.jobs)
+    } catch {
+      // 读不到任务列表不该打断写作；下一轮轮询会自愈
+    }
+  }, [])
+
+  const refreshInbox = useCallback(async (): Promise<void> => {
+    setInboxLoading(true)
+    setInboxError(null)
+    try {
+      const data = await api.fetchInbox()
+      setInbox(data.items)
+    } catch (error) {
+      setInboxError(error instanceof Error ? error.message : '读取待审区失败')
+    } finally {
+      setInboxLoading(false)
     }
   }, [])
 
@@ -261,13 +298,40 @@ export default function App() {
       if (list.length > 0) await loadFile(list[0].name)
       void refreshCards()
       void refreshDemo()
+      void refreshJobs()
+      void refreshInbox()
     })()
-  }, [refreshFiles, loadFile, refreshCards, refreshDemo])
+  }, [refreshFiles, loadFile, refreshCards, refreshDemo, refreshJobs, refreshInbox])
 
   // 文件列表一变（保存、新建、外部改动）就重扫大纲。纯本地读，几十个文件是毫秒级。
   useEffect(() => {
     void refreshOutline()
   }, [refreshOutline, files])
+
+  const activeJobCount = useMemo(
+    () => jobs.filter((job) => job.status === 'queued' || job.status === 'running').length,
+    [jobs],
+  )
+
+  // 有任务在跑就轮询：任务一结束，报告往往刚落盘，顺手把待审区也重读一次。
+  useEffect(() => {
+    if (activeJobCount === 0) return
+    const timer = window.setInterval(() => {
+      void refreshJobs()
+      void refreshInbox()
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [activeJobCount, refreshJobs, refreshInbox])
+
+  // 从「有任务」掉到「没任务」的那一下补一次，防最后一次轮询早于报告落盘
+  const prevActiveJobsRef = useRef(0)
+  useEffect(() => {
+    if (prevActiveJobsRef.current > 0 && activeJobCount === 0) {
+      void refreshJobs()
+      void refreshInbox()
+    }
+    prevActiveJobsRef.current = activeJobCount
+  }, [activeJobCount, refreshJobs, refreshInbox])
 
   // Ctrl+\ 切换专注模式；专注下按 Esc 退出
   useEffect(() => {
@@ -277,13 +341,14 @@ export default function App() {
         setFocusMode((prev) => !prev)
         return
       }
-      // 卡片编辑器开着时，Esc 归它自己处理：先关弹层，不能顺手把专注模式也退了
-      if (event.key === 'Escape' && focusMode && !cardEditor) setFocusMode(false)
+      // 卡片编辑器与报告阅读层开着时，Esc 归它们自己处理：
+      // 先关弹层，不能顺手把专注模式也退了
+      if (event.key === 'Escape' && focusMode && !cardEditor && !inboxItem) setFocusMode(false)
     }
     // 用捕获阶段：CodeMirror 在主输入框上也监听 keydown，捕获能确保不被它的处理器吃掉
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [focusMode, cardEditor])
+  }, [focusMode, cardEditor, inboxItem])
 
   const invalidateGeneration = useCallback(() => {
     generationTokenRef.current += 1
@@ -599,6 +664,99 @@ export default function App() {
     }
     return counts
   }, [cards])
+
+  /** 本章挂了几张卡；0 就意味着推演舱没东西可查，按钮直接置灰。 */
+  const linkedCards = activeFile ? (cardCountByChapter.get(activeFile) ?? 0) : 0
+
+  const runCheck = useCallback(async (): Promise<void> => {
+    if (!activeFile || jobSubmitting) return
+    setJobSubmitting(true)
+    try {
+      const { job } = await api.createJob(activeFile)
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)])
+      setSidebarTab('inbox')
+      setStatus(`已提交推演：${job.fileTitle}`)
+    } catch (error) {
+      setBanner({
+        type: 'error',
+        text: error instanceof Error ? error.message : '提交推演任务失败',
+      })
+    } finally {
+      setJobSubmitting(false)
+    }
+  }, [activeFile, jobSubmitting])
+
+  const cancelJob = useCallback(
+    async (id: string): Promise<void> => {
+      try {
+        await api.cancelJob(id)
+        await refreshJobs()
+        setStatus('已取消推演任务')
+      } catch (error) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '取消失败' })
+      }
+    },
+    [refreshJobs],
+  )
+
+  const retryJob = useCallback(async (job: api.JobRecord): Promise<void> => {
+    setJobSubmitting(true)
+    try {
+      const { job: next } = await api.createJob(job.file)
+      setJobs((prev) => [next, ...prev.filter((item) => item.id !== next.id)])
+      setStatus(`已重新提交：${next.fileTitle}`)
+    } catch (error) {
+      setBanner({ type: 'error', text: error instanceof Error ? error.message : '重试失败' })
+    } finally {
+      setJobSubmitting(false)
+    }
+  }, [])
+
+  const openReport = useCallback(async (item: api.InboxItem): Promise<void> => {
+    const token = ++inboxTokenRef.current
+    setInboxItem(item)
+    setInboxContent('')
+    setInboxOpenError(null)
+    setInboxOpenLoading(true)
+    try {
+      const data = await api.readInbox(item.name)
+      if (token !== inboxTokenRef.current) return
+      setInboxItem(data.item)
+      setInboxContent(data.content)
+    } catch (error) {
+      if (token !== inboxTokenRef.current) return
+      setInboxOpenError(error instanceof Error ? error.message : '读取报告失败')
+    } finally {
+      if (token === inboxTokenRef.current) setInboxOpenLoading(false)
+    }
+  }, [])
+
+  const closeReport = useCallback((): void => {
+    inboxTokenRef.current += 1
+    setInboxItem(null)
+    setInboxContent('')
+    setInboxOpenError(null)
+    setInboxOpenLoading(false)
+  }, [])
+
+  const archiveReport = useCallback(async (): Promise<void> => {
+    if (!inboxItem || archiving) return
+    setArchiving(true)
+    try {
+      const { archivedTo } = await api.archiveInbox(inboxItem.name)
+      const name = inboxItem.name
+      setInbox((prev) => prev.filter((item) => item.name !== name))
+      inboxTokenRef.current += 1
+      setInboxItem(null)
+      setInboxContent('')
+      setStatus(`已归档到 ${archivedTo}`)
+    } catch (error) {
+      setBanner({ type: 'error', text: error instanceof Error ? error.message : '归档失败' })
+    } finally {
+      setArchiving(false)
+    }
+  }, [inboxItem, archiving])
+
 
   /**
    * 候选区提示条的数据：本章挂了、但还没勾选、也没被忽略的卡。
@@ -1426,6 +1584,17 @@ export default function App() {
           demoLoaded={Boolean(demo?.loaded)}
           demoBusy={demoBusy}
           onClearDemo={() => void clearDemoSandbox()}
+          jobs={jobs}
+          inbox={inbox}
+          inboxLoading={inboxLoading}
+          inboxError={inboxError}
+          jobSubmitting={jobSubmitting}
+          linkedCards={linkedCards}
+          onRunCheck={() => void runCheck()}
+          onCancelJob={(id) => void cancelJob(id)}
+          onRetryJob={(job) => void retryJob(job)}
+          onOpenReport={(item) => void openReport(item)}
+          onRefreshInbox={() => void refreshInbox()}
         />
 
         <section className="pane pane-center">
@@ -1565,6 +1734,16 @@ export default function App() {
         onSubmit={(draft) => void submitCardForm(draft)}
         onDuplicate={(draft) => void duplicateCard(draft)}
         onClose={closeCardEditor}
+      />
+
+      <InboxReader
+        item={inboxItem}
+        content={inboxContent}
+        loading={inboxOpenLoading}
+        error={inboxOpenError}
+        archiving={archiving}
+        onArchive={() => void archiveReport()}
+        onClose={closeReport}
       />
     </div>
   )

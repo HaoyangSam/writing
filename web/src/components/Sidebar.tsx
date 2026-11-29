@@ -1,9 +1,10 @@
-import type { CardRecord, FileMeta, OutlineChapter } from '../api/client'
+import type { CardRecord, FileMeta, InboxItem, JobRecord, OutlineChapter } from '../api/client'
 import { CardStream } from './CardStream'
 import { FileList } from './FileList'
+import { InboxPanel } from './InboxPanel'
 import { OutlineTree } from './OutlineTree'
 
-export type SidebarTab = 'files' | 'outline' | 'cards'
+export type SidebarTab = 'files' | 'outline' | 'cards' | 'inbox'
 
 interface SidebarProps {
   tab: SidebarTab
@@ -45,12 +46,27 @@ interface SidebarProps {
   demoLoaded: boolean
   demoBusy: boolean
   onClearDemo: () => void
+
+  /** 推演舱：后台任务与待审报告 */
+  jobs: JobRecord[]
+  inbox: InboxItem[]
+  inboxLoading: boolean
+  inboxError: string | null
+  jobSubmitting: boolean
+  /** 当前这一章挂了几张卡：0 就没法推演 */
+  linkedCards: number
+  onRunCheck: () => void
+  onCancelJob: (id: string) => void
+  onRetryJob: (job: JobRecord) => void
+  onOpenReport: (item: InboxItem) => void
+  onRefreshInbox: () => void
 }
 
 const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
   { id: 'files', label: '文件', hint: 'workspace/ 下的正文' },
   { id: 'outline', label: '大纲', hint: '按章节序号排的标题结构' },
   { id: 'cards', label: '卡片流', hint: '人物与设定卡片' },
+  { id: 'inbox', label: '待审', hint: '推演舱产出的报告：看过再决定改不改' },
 ]
 
 /**
@@ -59,6 +75,10 @@ const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
  */
 export function Sidebar(props: SidebarProps) {
   const { tab, onTabChange } = props
+  const activeJobs = props.jobs.filter(
+    (job) => job.status === 'queued' || job.status === 'running',
+  ).length
+  const inboxBadge = props.inbox.length + activeJobs
 
   return (
     <aside className="pane pane-left">
@@ -74,6 +94,9 @@ export function Sidebar(props: SidebarProps) {
             onClick={() => onTabChange(item.id)}
           >
             {item.label}
+            {item.id === 'inbox' && inboxBadge > 0 && (
+              <span className="tab-badge">{inboxBadge > 99 ? '99+' : inboxBadge}</span>
+            )}
           </button>
         ))}
       </div>
@@ -130,6 +153,23 @@ export function Sidebar(props: SidebarProps) {
             demoLoaded={props.demoLoaded}
             demoBusy={props.demoBusy}
             onClearDemo={props.onClearDemo}
+          />
+        </div>
+
+        <div className="side-view" hidden={tab !== 'inbox'}>
+          <InboxPanel
+            activeFile={props.activeFile}
+            linkedCards={props.linkedCards}
+            jobs={props.jobs}
+            inbox={props.inbox}
+            loading={props.inboxLoading}
+            error={props.inboxError}
+            submitting={props.jobSubmitting}
+            onCreate={props.onRunCheck}
+            onCancel={props.onCancelJob}
+            onRetry={props.onRetryJob}
+            onOpen={props.onOpenReport}
+            onRefresh={props.onRefreshInbox}
           />
         </div>
       </div>

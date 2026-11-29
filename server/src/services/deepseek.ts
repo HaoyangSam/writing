@@ -216,3 +216,87 @@ export function streamChat(
 ): AsyncGenerator<StreamChunk, void, unknown> {
   return streamCompletion(messages, signal)
 }
+
+export interface CompletionUsage {
+  promptTokens: number
+  completionTokens: number
+  cacheHitTokens: number
+  cacheMissTokens: number
+}
+
+export interface CompletionResult {
+  text: string
+  usage: CompletionUsage
+  /** 模型因 max_tokens 被截断：报告会缺尾巴，必须让调用方知道 */
+  truncated: boolean
+}
+
+/** 后台任务没有 SSE 心跳，只能靠总超时兜底。 */
+const COMPLETION_TIMEOUT_MS = 180_000
+
+/**
+ * 一次性补全：推演舱用。
+ *
+ * 走非流式，是因为后台任务没有人盯着屏幕看字一个个蹦出来，
+ * 而「一次拿到完整文本再落盘」在中断语义上更干净——要么整份报告，要么什么都没有。
+ * 仍然只碰模型，不碰文件系统。
+ */
+export async function completeOnce(
+  messages: ChatTurn[],
+  options: { maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
+): Promise<CompletionResult> {
+  const openai = getClient()
+  const controller = new AbortController()
+  let timedOut = false
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, COMPLETION_TIMEOUT_MS)
+
+  const onOuterAbort = () => controller.abort()
+  if (options.signal?.aborted) controller.abort()
+  else options.signal?.addEventListener('abort', onOuterAbort, { once: true })
+
+  try {
+    const response = await openai.chat.completions.create(
+      {
+        model: config.deepseek.model,
+        messages,
+        stream: false,
+        temperature: options.temperature ?? 0.2,
+        max_tokens: options.maxTokens ?? 1200,
+      },
+      { signal: controller.signal },
+    )
+
+    const choice = response.choices?.[0]
+    const usage = response.usage as
+      | {
+          prompt_tokens?: number
+          completion_tokens?: number
+          prompt_cache_hit_tokens?: number
+          prompt_cache_miss_tokens?: number
+        }
+      | undefined
+
+    return {
+      text: choice?.message?.content ?? '',
+      truncated: choice?.finish_reason === 'length',
+      usage: {
+        promptTokens: usage?.prompt_tokens ?? 0,
+        completionTokens: usage?.completion_tokens ?? 0,
+        cacheHitTokens: usage?.prompt_cache_hit_tokens ?? 0,
+        cacheMissTokens: usage?.prompt_cache_miss_tokens ?? 0,
+      },
+    }
+  } catch (error) {
+    if (timedOut) {
+      throw new DeepseekError('三分钟内没有返回，任务已中断（可稍后重试）', 'TIMEOUT')
+    }
+    throw normalizeError(error)
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onOuterAbort)
+  }
+}

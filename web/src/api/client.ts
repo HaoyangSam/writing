@@ -465,3 +465,80 @@ export async function streamChat(
   if (!response.ok) throw await toApiError(response)
   await readSse(response, (payload) => onEvent(payload as ChatEvent))
 }
+
+/* ------------------------------------------------------------------ *
+ * 推演舱：后台自查。任务与报告都不经过 AI 的流式通道，用轮询。
+ * ------------------------------------------------------------------ */
+
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'cancelled'
+
+export interface JobRecord {
+  id: string
+  kind: 'consistency'
+  status: JobStatus
+  file: string
+  fileTitle: string
+  cards: string[]
+  createdAt: string
+  updatedAt: string
+  startedAt?: string
+  finishedAt?: string
+  error?: { code: string; message: string }
+  usage?: UsageInfo
+  /** 产物在 studio/.inbox 下的文件名 */
+  report?: string
+  summary?: string
+  sentChars?: number
+}
+
+/** 待审报告：机器产物，已读＝移到 studio/reports/ 留档。 */
+export interface InboxItem {
+  name: string
+  kind: string
+  status: string
+  file: string
+  title: string
+  cards: string[]
+  generatedAt: string
+  model: string
+  job: string
+  summary: string
+  size: number
+  mtime: string
+}
+
+export function fetchJobs(): Promise<{ jobs: JobRecord[] }> {
+  return request<{ jobs: JobRecord[] }>('/api/jobs')
+}
+
+/** 对一章正文发起「单章 × 卡片一致性」检查。 */
+export function createJob(file: string): Promise<{ job: JobRecord }> {
+  return request<{ job: JobRecord }>('/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ file }),
+  })
+}
+
+export function cancelJob(id: string): Promise<{ ok: boolean; job: JobRecord | null }> {
+  return request<{ ok: boolean; job: JobRecord | null }>(
+    `/api/jobs/${encodeURIComponent(id)}/cancel`,
+    { method: 'POST' },
+  )
+}
+
+export function fetchInbox(): Promise<{ items: InboxItem[] }> {
+  return request<{ items: InboxItem[] }>('/api/inbox')
+}
+
+export function readInbox(name: string): Promise<{ item: InboxItem; content: string }> {
+  return request<{ item: InboxItem; content: string }>(`/api/inbox/${encodeURIComponent(name)}`)
+}
+
+/** 已读：移动到 studio/reports/，不删除。 */
+export function archiveInbox(name: string): Promise<{ ok: boolean; archivedTo: string }> {
+  return request<{ ok: boolean; archivedTo: string }>(
+    `/api/inbox/${encodeURIComponent(name)}/archive`,
+    { method: 'POST' },
+  )
+}

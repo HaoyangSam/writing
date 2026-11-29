@@ -7,9 +7,12 @@ import { cardsRouter } from './routes/cards'
 import { chatRouter } from './routes/chat'
 import { demoRouter } from './routes/demo'
 import { filesRouter } from './routes/files'
+import { inboxRouter } from './routes/inbox'
+import { jobsRouter } from './routes/jobs'
 import { outlineRouter } from './routes/outline'
 import { styleRouter } from './routes/style'
 import { getStyleContext } from './services/style'
+import { kickRunner, recoverJobs } from './services/jobs'
 
 try {
   ensureWorkspaceDir()
@@ -43,6 +46,8 @@ app.use('/api/files', filesRouter)
 app.use('/api/outline', outlineRouter)
 app.use('/api/cards', cardsRouter)
 app.use('/api/demo', demoRouter)
+app.use('/api/jobs', jobsRouter)
+app.use('/api/inbox', inboxRouter)
 app.use('/api/ai/chat', chatRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/style', styleRouter)
@@ -105,6 +110,23 @@ const server = app.listen(config.port, config.host, () => {
   )
   console.log(`  Key   ${hasApiKey() ? '已配置' : '未配置（生成接口将返回 503）'}`)
   console.log('')
+
+  // 先纠正上一个进程留下的「运行中」，再放行队列：
+  // 顺序反了会出现「旧任务还是 running，新任务已经开跑」的叠加态。
+  void recoverJobs()
+    .then((result) => {
+      if (result.interrupted > 0) {
+        console.log(`[jobs] ${result.interrupted} 个上次中断的任务已标记为「已中断」`)
+      }
+      if (result.queued > 0) {
+        console.log(`[jobs] 继续排队中的任务 ${result.queued} 个`)
+      }
+      kickRunner()
+    })
+    .catch((error) => {
+      console.error('[jobs] 启动恢复失败:', error)
+      kickRunner()
+    })
 })
 
 server.on('error', (error: NodeJS.ErrnoException) => {

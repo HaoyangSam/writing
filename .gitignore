@@ -55,3 +55,10 @@ styles/*
 # 编辑前的备份与删掉的卡都是私人内容，没有理由进代码库。
 /studio/cards/.history/
 /studio/cards/.trash/
+
+# ===== 推演舱：任务日志、待审报告、已归档报告 =====
+# 任务记录是本机运行状态，报告里带正文片段——三者都属于私人数据，只留本地。
+# 目录本身由服务启动时自动创建，所以不需要 .gitkeep。
+/studio/jobs/
+/studio/.inbox/
+/studio/reports/
