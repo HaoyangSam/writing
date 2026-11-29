@@ -16,6 +16,8 @@ export interface EditorHandle {
   replaceRange: (from: number, to: number, insert: string) => string | null
   replaceRangeSilently: (from: number, to: number, insert: string) => string | null
   replaceAll: (content: string) => void
+  /** 把第 line 行（1 基）滚到视口顶部并落光标，供大纲跳转使用。 */
+  revealLine: (line: number) => void
   focus: () => void
 }
 
@@ -156,6 +158,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     view.dispatch({ effects: editableCompartment.reconfigure(editableExtension(!props.readOnly)) })
   }, [props.readOnly, editableCompartment])
 
+
   useImperativeHandle(
     ref,
     () => ({
@@ -206,6 +209,18 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       },
       focus() {
         viewRef.current?.focus()
+      },
+      revealLine(line: number) {
+        const view = viewRef.current
+        if (!view) return
+        const total = view.state.doc.lines
+        const target = Math.min(Math.max(1, Math.trunc(line)), total)
+        const pos = view.state.doc.line(target).from
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: EditorView.scrollIntoView(pos, { y: 'start' }),
+        })
+        view.focus()
       },
     }),
     [],

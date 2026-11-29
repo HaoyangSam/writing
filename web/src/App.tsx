@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api/client'
-import { CandidatePanel } from './components/CandidatePanel'
+import { CopilotPanel } from './components/CopilotPanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
-import { FileList } from './components/FileList'
 import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
+import { Sidebar, type SidebarTab } from './components/Sidebar'
 
 interface Snapshot {
   from: number
@@ -13,9 +13,23 @@ interface Snapshot {
 
 type Banner = { type: 'error' | 'warn'; text: string } | null
 
+const MODE_STORAGE_KEY = 'writing.workMode'
+
+/** 记住上次选择的工作模式；localStorage 不可用时静默回落到默认模式。 */
+function readStoredMode(): api.WorkMode {
+  try {
+    const raw = window.localStorage.getItem(MODE_STORAGE_KEY)
+    if (api.isWorkMode(raw)) return raw
+  } catch {
+    // 隐私模式或禁用存储时忽略
+  }
+  return api.DEFAULT_WORK_MODE
+}
+
 export default function App() {
   const [files, setFiles] = useState<api.FileMeta[]>([])
   const [activeFile, setActiveFile] = useState<string | null>(null)
+  const [mode, setMode] = useState<api.WorkMode>(readStoredMode)
   const [doc, setDoc] = useState('')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -24,6 +38,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [instruction, setInstruction] = useState('')
   const [candidate, setCandidate] = useState('')
+  const [candidateMode, setCandidateMode] = useState<api.WorkMode | null>(null)
   const [generating, setGenerating] = useState(false)
   const [candidateError, setCandidateError] = useState<string | null>(null)
   const [truncated, setTruncated] = useState(false)
@@ -39,10 +54,20 @@ export default function App() {
   const [previewLoading, setPreviewLoading] = useState(false)
   const [restoring, setRestoring] = useState(false)
 
+  // 左栏与右栏的视图状态属于纯界面，不进状态机
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
+  const [focusMode, setFocusMode] = useState(false)
+
+  const [outline, setOutline] = useState<api.OutlineChapter[]>([])
+  const [outlineLoading, setOutlineLoading] = useState(false)
+  const [outlineError, setOutlineError] = useState<string | null>(null)
+
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
   const bootedRef = useRef(false)
+  const modeRef = useRef<api.WorkMode>(mode)
+  modeRef.current = mode
 
   // 同步 ref：用于防止 React 状态更新延迟导致的假保存、切文件串台与旧响应回写。
   const docRef = useRef('')
@@ -60,6 +85,19 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '读取文件列表失败' })
       return []
+    }
+  }, [])
+
+  const refreshOutline = useCallback(async (): Promise<void> => {
+    setOutlineLoading(true)
+    setOutlineError(null)
+    try {
+      const data = await api.fetchOutline()
+      setOutline(data.chapters)
+    } catch (error) {
+      setOutlineError(error instanceof Error ? error.message : '读取大纲失败')
+    } finally {
+      setOutlineLoading(false)
     }
   }, [])
 
@@ -101,6 +139,7 @@ export default function App() {
       setSelection(null)
       setSnapshot(null)
       setCandidate('')
+      setCandidateMode(null)
       setCandidateError(null)
       setTruncated(false)
       setHistoryOpen(false)
@@ -135,6 +174,26 @@ export default function App() {
     })()
   }, [refreshFiles, loadFile])
 
+  // 文件列表一变（保存、新建、外部改动）就重扫大纲。纯本地读，几十个文件是毫秒级。
+  useEffect(() => {
+    void refreshOutline()
+  }, [refreshOutline, files])
+
+  // Ctrl+\ 切换专注模式；专注下按 Esc 退出
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === '\\') {
+        event.preventDefault()
+        setFocusMode((prev) => !prev)
+        return
+      }
+      if (event.key === 'Escape' && focusMode) setFocusMode(false)
+    }
+    // 用捕获阶段：CodeMirror 在主输入框上也监听 keydown，捕获能确保不被它的处理器吃掉
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [focusMode])
+
   const invalidateGeneration = useCallback(() => {
     generationTokenRef.current += 1
     abortRef.current?.abort()
@@ -165,6 +224,38 @@ export default function App() {
       void loadFile(name)
     },
     [activeFile, dirty, generating, cancelGenerationForNavigation, loadFile],
+  )
+
+  /**
+   * 从大纲跳转到某一章的某一行。
+   *
+   * 换文件走和左栏一致的保护：先问未保存修改、再打断生成，最后才加载。
+   * 定位放到下一帧，因为 loadFile 里 replaceAll 刚把整篇换掉，CodeMirror
+   * 需要一次布局才能算出行的真实位置。
+   */
+  const openChapterAt = useCallback(
+    (file: string, line?: number) => {
+      if (savingRef.current) return
+
+      const revealSoon = (target: number) => {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => editorRef.current?.revealLine(target))
+        })
+      }
+
+      if (file === activeFileRef.current) {
+        // 点当前章也算一次导航：回到第一行，不能点了没反应
+        revealSoon(line ?? 1)
+        return
+      }
+      if (dirty && !window.confirm('当前文件有未保存的修改，确定切换吗？')) return
+      if (generating || abortRef.current) cancelGenerationForNavigation()
+
+      void loadFile(file).then((ok) => {
+        if (ok && line) revealSoon(line)
+      })
+    },
+    [dirty, generating, cancelGenerationForNavigation, loadFile],
   )
 
   const writeWithConflictPrompt = useCallback(
@@ -311,9 +402,11 @@ export default function App() {
     const docAtGenerate = docRef.current
     const token = generationTokenRef.current + 1
     generationTokenRef.current = token
+    const runMode = modeRef.current
 
     setSnapshot({ from, to, doc: docAtGenerate })
     setCandidate('')
+    setCandidateMode(runMode)
     setCandidateError(null)
     setTruncated(false)
     setGenerating(true)
@@ -328,7 +421,7 @@ export default function App() {
 
     try {
       await api.streamGenerate(
-        { selection: selection.text, before, after, instruction, file: activeFile },
+        { mode: runMode, selection: selection.text, before, after, instruction, file: activeFile },
         (event) => {
           if (token !== generationTokenRef.current) return
 
@@ -444,6 +537,7 @@ export default function App() {
       setSelection(null)
       setSnapshot(null)
       setCandidate('')
+      setCandidateMode(null)
       setCandidateError(null)
       setTruncated(false)
       setStatus(`已写入 ${fileAtAccept}`)
@@ -477,6 +571,7 @@ export default function App() {
 
   const discard = useCallback(() => {
     setCandidate('')
+    setCandidateMode(null)
     setCandidateError(null)
     setSnapshot(null)
     setTruncated(false)
@@ -595,16 +690,47 @@ export default function App() {
   const canAccept = Boolean(candidate) && !generating && !saving && !accepting
 
   return (
-    <div className="app">
+    <div className={focusMode ? 'app focus' : 'app'}>
       <header className="topbar">
         <div className="brand">
-          写作工作台 <span className="brand-ver">V3</span>
+          Writing Studio <span className="brand-ver">V3</span>
         </div>
         <div className="topbar-file">
           {activeFile ?? '未打开文件'}
           {dirty && <span className="dirty-dot">未保存</span>}
         </div>
         <div className="topbar-spacer" />
+        <label className="mode-picker" title="切换生成策略；文学重构以外的模式不会注入四维法则">
+          <span className="mode-picker-label">工作模式</span>
+          <select
+            className="mode-select"
+            value={mode}
+            disabled={generating || accepting || restoring}
+            onChange={(event) => {
+              const next = event.target.value
+              if (!api.isWorkMode(next)) return
+              setMode(next)
+              try {
+                window.localStorage.setItem(MODE_STORAGE_KEY, next)
+              } catch {
+                // 存不下就只在本次会话生效
+              }
+            }}
+          >
+            {api.WORK_MODES.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className={focusMode ? 'btn ghost active' : 'btn ghost'}
+          onClick={() => setFocusMode((prev) => !prev)}
+          title={'收起左右两栏，只留正文（Ctrl+\\，Esc 退出）'}
+        >
+          {focusMode ? '退出专注' : '专注模式'}
+        </button>
         <button
           className="btn ghost"
           onClick={() => void save()}
@@ -624,12 +750,20 @@ export default function App() {
       )}
 
       <main className="layout">
-        <FileList
+        <Sidebar
+          tab={sidebarTab}
+          onTabChange={setSidebarTab}
           files={files}
           activeFile={activeFile}
-          loading={saving}
+          filesLoading={saving}
           onSelect={handleSelect}
           onCreate={() => void createFile()}
+          outline={outline}
+          outlineLoading={outlineLoading}
+          outlineError={outlineError}
+          onRefreshOutline={() => void refreshOutline()}
+          onOpenChapter={(file) => openChapterAt(file)}
+          onJumpHeading={openChapterAt}
         />
 
         <section className="pane pane-center">
@@ -668,13 +802,17 @@ export default function App() {
           )}
         </section>
 
-        <CandidatePanel
+        <CopilotPanel
+          mode={mode}
+          candidateMode={candidateMode}
           hasSelection={selectedLength > 0}
           selectionLength={selectedLength}
           instruction={instruction}
           onInstructionChange={setInstruction}
           candidate={candidate}
+          onCandidateChange={setCandidate}
           generating={generating}
+          editable={Boolean(snapshot)}
           error={candidateError}
           truncated={truncated}
           hasApiKey={hasApiKey}
@@ -686,6 +824,14 @@ export default function App() {
           onDiscard={discard}
         />
       </main>
+
+      <footer className="statusbar">
+        <span className="statusbar-left">{status}</span>
+        <span className="statusbar-right">
+          {focusMode && <span className="statusbar-hint">专注模式 · Esc 退出</span>}
+          {hasApiKey === false ? 'API Key 未配置' : hasApiKey === true ? 'API 就绪' : ''}
+        </span>
+      </footer>
 
       {historyOpen && activeFile && (
         <HistoryPanel
@@ -704,13 +850,6 @@ export default function App() {
           onRestore={() => void restoreHistory()}
         />
       )}
-
-      <footer className="statusbar">
-        <span>{status}</span>
-        <span className="statusbar-right">
-          {hasApiKey === false ? 'API Key 未配置' : hasApiKey === true ? 'API 就绪' : ''}
-        </span>
-      </footer>
     </div>
   )
 }

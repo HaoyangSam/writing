@@ -40,6 +40,60 @@ export interface HistoryContent extends HistoryEntry {
   content: string
 }
 
+export interface OutlineHeading {
+  level: number
+  text: string
+  /** 1 基行号，直接喂给编辑器的 revealLine */
+  line: number
+}
+
+export interface OutlineChapter {
+  file: string
+  title: string
+  words: number
+  mtime: string
+  order: number | null
+  headings: OutlineHeading[]
+}
+
+/** 与后端 services/prompts.ts 的 WORK_MODES 保持 id 一致；label/hint 属于界面文案，只存在于前端。 */
+export type WorkMode = 'literary' | 'polish' | 'outline' | 'academic'
+
+export interface WorkModeOption {
+  id: WorkMode
+  label: string
+  hint: string
+}
+
+export const WORK_MODES: readonly WorkModeOption[] = [
+  {
+    id: 'literary',
+    label: '文学重构',
+    hint: '套用四维重构法则与个人文风，按目标视角重写。',
+  },
+  {
+    id: 'polish',
+    label: '通用润色',
+    hint: '只修语病与冗余，不改语气、不换文风。',
+  },
+  {
+    id: 'outline',
+    label: '提纲续写',
+    hint: '把提纲或半成品扩写成连贯正文，沿用上文设定。',
+  },
+  {
+    id: 'academic',
+    label: '学术改写',
+    hint: '改为客观书面语，数字与引用原样保留。',
+  },
+]
+
+export const DEFAULT_WORK_MODE: WorkMode = 'literary'
+
+export function isWorkMode(value: unknown): value is WorkMode {
+  return typeof value === 'string' && WORK_MODES.some((item) => item.id === value)
+}
+
 export interface HealthInfo {
   ok: boolean
   model: string
@@ -47,6 +101,7 @@ export interface HealthInfo {
 }
 
 export interface GenerateInput {
+  mode: WorkMode
   selection: string
   before: string
   after: string
@@ -87,6 +142,11 @@ export function getHealth(): Promise<HealthInfo> {
 
 export function listFiles(): Promise<{ files: FileMeta[] }> {
   return request<{ files: FileMeta[] }>('/api/files')
+}
+
+/** 全书大纲：按章节序号排序，含每章的标题结构（只读）。 */
+export function fetchOutline(): Promise<{ chapters: OutlineChapter[] }> {
+  return request<{ chapters: OutlineChapter[] }>('/api/outline')
 }
 
 export function readFile(name: string): Promise<FileContent> {

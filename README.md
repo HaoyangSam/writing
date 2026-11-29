@@ -2,7 +2,7 @@
 
 本地优先的全品类 AI 写作工作台。正文是 `workspace/` 下的纯 Markdown 文件，AI 只产出候选内容，必须人工点「接受并写入」才会落盘。
 
-当前已跑通选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回，并接入风格提取/注入与版本历史；长上下文记忆、防抄袭检测还没有做。
+当前已跑通选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回，并接入风格提取/注入、版本历史、并发写盘保护与四种工作模式；长上下文记忆、防抄袭检测还没有做。
 
 ## 技术栈
 
@@ -26,18 +26,47 @@ writing/
 │     ├─ config.ts            # 环境变量解析、路径推导、回环绑定
 │     ├─ index.ts             # Express 启动、静态托管、全局错误处理
 │     ├─ routes/files.ts      # 文件列表/读取/新建/写回，唯一正文落盘入口
+│     ├─ routes/outline.ts    # 只读大纲：扫正文标题，按章节序号排序
 │     ├─ routes/ai.ts         # SSE 生成流，不含任何 fs 写能力
+│     ├─ services/prompts.ts  # 四种工作模式与各自的 Prompt 组成
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
-│     └─ services/deepseek.ts # SDK 封装、提示词拼装、错误归一化
+│     └─ services/deepseek.ts # SDK 封装、流式收帧、错误归一化
 ├─ web/
 │  ├─ vite.config.ts          # dev 代理，生产由后端同源托管
 │  └─ src/
-│     ├─ App.tsx              # 三栏布局、生成/接受状态机、历史恢复
+│     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、专注模式
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # FileList / Editor / CandidatePanel / HistoryPanel
+│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / HistoryPanel
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
+
+## 弹性三栏
+
+界面是单页的弹性三栏，没有页面路由，地址栏不承载状态。
+
+**左栏**物理位置固定，顶部三个视图轮换：
+
+| 视图 | 内容 |
+| --- | --- |
+| 文件 | `workspace/` 下的 `.md`，按修改时间倒序 |
+| 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行 |
+| 卡片流 | 占位，等 `studio/cards/` 落地 |
+
+大纲不是第二份文件，而是**从正文标题实时解析**出来的（`server/src/routes/outline.ts`）：跳过 YAML front-matter 与围栏代码块，只认 ATX 标题；章节序号支持「第三章」「第 12 章」「01-开篇」这类写法，中文数字会先转成数字再排序。
+
+**右栏**宽度固定，顶部两个 Tab：
+
+| Tab | 内容 |
+| --- | --- |
+| 候选区 | AI 改写结果，可编辑后接受写盘 |
+| AI 探讨 | 占位，需要独立的多轮接口，不复用单轮生成 |
+
+**专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
+
+§ 审校与导出暂时没有入口，后续以覆盖层形式叠在中间栏上，不新增页面。
+
+完整规划见 `docs/writing-studio.md`。
 
 ## 环境要求
 
@@ -143,12 +172,20 @@ SERVER_PORT=8790
 风格数据来自对真实原文的提取，不是手写模板。
 
 ```powershell
-# 精读原文，生成 style/style.md（五项特征分析 + 2 段示例）
+# 精读原文，生成 style/style.md（五项特征分析 + 2–3 段示例）
 npm run extract:style
 
-# 只重挑示例，每篇各一段，输出 style/examples.md
+# 只重挑示例，整体挑 2–3 段，输出 style/examples.md
 npm run extract:style:examples
+
+# 只重挑示例，并让模型先判定篇目、再逐篇各挑一段
+node scripts/call-ai-extract.cjs --examples-only --per-piece
+
+# 不调 API，只把已有文件里的引用块回填为原文精确切片
+node scripts/call-ai-extract.cjs --examples-only --align-only
 ```
+
+`--per-piece` 是独立开关：不加时按整份文本整体挑段，不预设文章由几篇构成；加上后模型先判定篇目数量，再逐篇各挑一段。脚本内不写死任何篇名，换一份原文不需要改代码。
 
 注入读取顺序：
 
@@ -157,11 +194,32 @@ npm run extract:style:examples
 
 多套文风（悬疑、科幻等）的目录规划与切换流程见 `styles/README.md`。
 
-后端按文件 mtime 缓存，编辑上述文件后无需重启；`GET /api/style` 可预览实际注入的完整文本、字符数与来源。注入预算由 `STYLE_MAX_CHARS` 控制（默认 2500 字符），超出按段落边界截断。`style/` 目录缺失、文件为空或读取失败时静默回退到基础提示词，生成接口不会报错。
+后端先用 `stat` 取 mtime 与 size 构造缓存 key，命中就直接返回，不会重复读正文；编辑上述文件后无需重启。`GET /api/style` 可预览实际注入的完整文本、字符数与来源。注入预算由 `STYLE_MAX_CHARS` 控制（默认 2500 字符），超出按段落边界截断。`style/` 目录缺失、文件为空或读取失败时静默回退到基础提示词，生成接口不会报错。
 
-System Prompt 分四层，权重从高到低：基础约束 → 四维重构法则（原文剥离、视角代入、情绪降维、冲突裁决）→ 风格边界 → 风格文本。四维法则要求先提取事实骨架、再按目标视角重建，禁止同义词替换式改写；原文措辞与目标文风冲突时，无条件服从目标文风。情绪降维不等于删除：核心惊叹、恐惧、震动必须转成具体反应，人物的心理结果不得丢失。
+`style/baseline.json` 只保留平均句长与对白比例两个锚点，用于未来的防漂移测试，不参与写作指导。`scripts/analyze-style.cjs` 的对白统计同时识别直双引号 `"..."`、中文弯引号 `“...”` 与直角引号 `「...」`，换引号风格不会让对白比例归零。
 
-`style/baseline.json` 只保留平均句长与对白比例两个锚点，用于未来的防漂移测试，不参与写作指导。
+## 工作模式
+
+生成策略按模式解耦，不再是全局硬编码。前端右上角的【工作模式】下拉框决定本次请求用哪套 Prompt，选择会记在 `localStorage`。
+
+| 模式 | id | 注入个人文风 | 注入四维重构法则 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| 文学重构 | `literary` | 是 | 是 | 按目标文风重写小说、散文段落 |
+| 通用润色 | `polish` | 否 | 否 | 只修语病、冗余与标点，保留作者原声 |
+| 提纲续写 | `outline` | 是 | 否 | 把提纲或半成品扩写成连贯正文 |
+| 学术改写 | `academic` | 否 | 否 | 改为客观书面语，数字与引用原样保留 |
+
+只有 `literary` 会叠加四维法则。`polish` 明确禁止“情绪降维”：原句的“心头猛地一跳”这类直白表达必须原样保留，只修语病。`academic` 要求数字的书写形式也保持一致（原文写“百分之三十”就不得改成“30%”）。`polish` 与 `academic` 完全不读 `style/`，避免用他人文风覆盖作者自己的语体。
+
+四维法则本身也做了去模板化：规则 3 不再列举“心头猛跳、呼吸一滞、耳根发热”这类具体反应，改为要求载体由人物性格与场景决定，不得套用固定句式。
+
+请求体缺省 `mode` 时按 `literary` 处理，兼容旧客户端；显式传了未定义的值返回 400 `INVALID_MODE`，不做静默降级。
+
+## 候选区
+
+- **智能贴底**：生成过程中，只有当前视图距底部不足 36px 时才自动跟随；用户向上翻看时保持原位，不把人拽回底部。
+- **可编辑**：生成结束后候选区变成普通文本域，可以直接改写、补写被截断的结尾，改完再点「接受并写入」。写入的永远是屏幕上这一版文本。
+- **来源可辨**：候选区记录它是由哪个模式生成的。生成后切换模式只会影响下一次生成，标签会提示「下方候选由「X」生成」，避免误以为已经按新模式重跑。
 
 ## 版本历史与并发防护
 
@@ -226,6 +284,12 @@ workspace/.history/<完整文件名>/
 - [ ] 后端连续 60 秒无增量时，生成以 `TIMEOUT` 错误结束，而不是无限等待
 - [ ] `GET /api/files` 与左栏都不出现 `.history` 里的文件
 - [ ] 请求 `/api/files/..%2F..%2Fpackage.json/history` 返回 400，伪造快照名返回 400
+- [ ] 右上角四种工作模式可切换，刷新页面后仍停在上次选择
+- [ ] 同一段情绪文字在「文学重构」下被改写成具体反应；在「通用润色」下保留原句式与情绪强度，只修语病
+- [ ] 「通用润色」「学术改写」的请求不会读取 `style/`（临时改坏 `style/style.md` 也不影响这两个模式）
+- [ ] 传 `{ "mode": "nonsense" }` 返回 400 `INVALID_MODE`
+- [ ] 生成时向上翻看候选区不被拉回底部；停在底部时继续自动跟随
+- [ ] 生成结束后可直接在右栏改字，再点「接受并写入」，磁盘内容与屏幕一致
 
 ## 接口约定
 
@@ -234,13 +298,14 @@ workspace/.history/<完整文件名>/
 | GET | `/api/health` | 健康状态、模型名、是否已配置 Key、当前风格注入摘要 |
 | GET | `/api/style` | 预览实际注入的风格文本、字符数、来源与预算 |
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
+| GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
 | POST | `/api/files` | 新建空白文档，body `{ "name": "标题.md" }` |
 | GET | `/api/files/:name` | 读取，返回 `{ name, content, mtime }` |
 | PUT | `/api/files/:name` | 整体覆盖写，body `{ "content": "...", "expectedMtime": "...", "force": false }`；`expectedMtime` 必填，mtime 不匹配返回 409 `FILE_CONFLICT`，`force: true` 才强制覆盖；覆盖前自动快照，成功响应含本次 `snapshot`，唯一正文写入口 |
 | GET | `/api/files/:name/history` | 列出该文件的历史快照，按时间倒序 |
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
-| POST | `/api/ai/generate` | SSE 流式生成，body `{ selection, before, after, instruction, file }` |
+| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file }`；`mode` 缺省按 `literary` 处理 |
 
 SSE 帧格式：
 
@@ -270,6 +335,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `FILE_NOT_FOUND` | 404 | 文件不存在 |
 | `FILE_EXISTS` | 409 | 新建时同名文件已存在 |
 | `FILE_CONFLICT` | 409 | PUT 的 `expectedMtime` 与磁盘当前 mtime 不一致，确认后才允许 `force: true` |
+| `INVALID_MODE` | 400 | 请求体带了未定义的工作模式 |
 | `FILE_LOCKED` | 423 | 文件被其他程序占用 |
 | `INVALID_SNAPSHOT` | 400 | 历史快照名不合法、不属于当前文件或试图越出历史目录 |
 | `SNAPSHOT_NOT_FOUND` | 404 | 指定的历史快照不存在 |
@@ -283,7 +349,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 
 ## 设计红线
 
-这六条是架构约束，不是建议。后续改动不得破坏：
+这七条是架构约束，不是建议。后续改动不得破坏：
 
 1. **AI 不碰写盘。** `routes/ai.ts` 与 `services/deepseek.ts` 不 import 任何 `fs` 写函数；正文写盘只集中在 `routes/files.ts`，`PUT` 与 `restore` 覆盖前都必须先成功创建快照，AI 侧没有任何落盘能力。
 2. **只绑回环。** `config.host` 写死 `127.0.0.1`，不提供环境变量覆盖入口；未启用 CORS，避免任意网页调用本地接口。
@@ -291,6 +357,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 4. **文件名白名单。** 只接受 `workspace/` 下单层 `.md`；含路径分隔符、盘符、`..`、Windows 保留名（`CON`、`PRN`、`AUX`、`NUL`、`COM1-9`、`LPT1-9`）的一律 400，且 `resolve` 后再做一次相对路径逃逸检查。
 5. **不伪造风格数据。** `style/` 下的分析、示例与锚点必须由 `scripts/call-ai-extract.cjs` / `scripts/analyze-style.cjs` 从真实原文生成，不得手写、编造；示例必须经原文逐字对齐校验后才可注入。
 6. **不做系统级安装。** 不装 Rust、MSVC、Android SDK 或全局 npm 包；不运行 `cargo`、`node-gyp`、`cmake`。依赖需要编译就换方案。
+7. **模式互不污染。** 四维重构法则只属于 `literary`，不得重新变成全局注入；`polish` 与 `academic` 不得读取 `style/`。新增模式时在 `services/prompts.ts` 里独立声明它的 `useFourDimensions` 与 `useStyle`，不要在公共底座里塞单模式规则。
 
 ## 数据与备份
 
@@ -328,7 +395,6 @@ Key 无效或账户余额不足，分别对应 `AUTH_FAILED` / `INSUFFICIENT_BAL
 
 ## 本切片未包含
 
-- 风格 Skill 的样本提取、存储与注入
 - 长上下文记忆、分块索引与检索
 - 防抄袭、相似度检测、引用溯源
 - 多标签页、全文搜索、历史版本差异对比
@@ -337,7 +403,7 @@ Key 无效或账户余额不足，分别对应 `AUTH_FAILED` / `INSUFFICIENT_BAL
 
 ## 下一步
 
-1. 风格层：从用户提供的真实文本提取可复用的风格描述，落到独立的 Skill 文件，生成时按需注入。
-2. 记忆层：正文分块与检索，为长文提供相关上下文，而不是简单的前后 2000 字截断。
-3. 校对层：查重与引用检查，先做本地相似段落提示，再考虑外部检索。
+1. 记忆层：正文分块与检索，为长文提供相关上下文，而不是简单的前后 2000 字截断。
+2. 校对层：查重与引用检查，先做本地相似段落提示，再考虑外部检索。
+3. 模式层：允许用户自定义模式（提示词模板存本地文件），而不只是内置四种。
 4. 壳层：在 Web 版本稳定后，用 Electron 或 Tauri 加载本地服务，保持现有 API 与路径不变。

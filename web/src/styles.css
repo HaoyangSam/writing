@@ -96,6 +96,45 @@ body {
   flex: 1;
 }
 
+/* ---------- 工作模式选择 ---------- */
+.mode-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.mode-picker-label {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.mode-select {
+  height: 30px;
+  padding: 0 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+
+.mode-select:hover:not(:disabled) {
+  border-color: rgba(110, 168, 254, 0.45);
+}
+
+.mode-select:focus {
+  border-color: rgba(110, 168, 254, 0.6);
+}
+
+.mode-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ---------- 提示条 ---------- */
 .banner {
   display: flex;
@@ -295,6 +334,31 @@ body {
   color: var(--text-faint);
 }
 
+/* 当前工作模式说明：让人在点生成前就知道这一段会用哪套规则 */
+.mode-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+.mode-note-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* 切换模式后，明确告知候选不是当前模式产出的 */
+.mode-note-stale {
+  margin-top: 6px;
+  color: var(--warn);
+}
+
 .candidate-actions {
   padding: 10px 12px;
 }
@@ -326,19 +390,43 @@ body {
 .candidate-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+  display: flex;
   padding: 12px 14px 16px;
   border-top: 1px solid var(--border);
 }
 
-.candidate-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+/* 候选区本体：可流式写入，也可在生成结束后直接编辑 */
+.candidate-input {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
   font-size: 14px;
   line-height: 1.8;
-  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.candidate-input::placeholder {
+  color: var(--text-faint);
+}
+
+/* 只读阶段（生成中或尚无候选）用光标提示，但不要变成明显禁用的灰块 */
+.candidate-input:read-only {
+  cursor: default;
+}
+
+.candidate-input:not(:read-only):focus {
+  caret-color: #6ea8fe;
 }
 
 .candidate-foot {
@@ -639,6 +727,280 @@ body {
   border-top: 1px solid var(--border);
 }
 
+/* ---------- 侧栏视图切换 ---------- */
+.side-tabs {
+  flex: 0 0 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.side-tab {
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.side-tab:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.side-tab.active {
+  color: var(--text);
+  background: var(--panel-2);
+  border-color: var(--border-strong);
+}
+
+.side-tabs-meta {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.side-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.side-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 同 .copilot-body：自己声明了 display:flex，必须补 [hidden] 规则 */
+.side-view[hidden] {
+  display: none;
+}
+
+.file-pane,
+.outline-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.subbar {
+  flex: 0 0 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.subbar-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.alert.compact {
+  margin: 0 10px 8px;
+}
+
+/* ---------- 大纲树 ---------- */
+.outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 6px 12px;
+}
+
+.outline-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+
+.outline-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.outline-chapter.active .outline-row {
+  background: rgba(110, 168, 254, 0.1);
+}
+
+.outline-toggle {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.outline-toggle:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.outline-open {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.outline-chapter.active .outline-open {
+  color: var(--text);
+}
+
+.outline-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.outline-words {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.outline-children {
+  padding-bottom: 4px;
+}
+
+.outline-item {
+  width: 100%;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.outline-item:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.outline-level {
+  flex: 0 0 auto;
+  color: #4a5261;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.outline-item-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 右栏容器 ---------- */
+.copilot-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 同 .page 的坑：自己声明了 display:flex，必须补一条 [hidden] 规则 */
+.copilot-body[hidden] {
+  display: none;
+}
+
+/* ---------- 占位说明（卡片流 / AI 探讨） ---------- */
+.side-empty {
+  padding: 22px 16px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.85;
+}
+
+.side-empty-title {
+  margin-bottom: 8px;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.side-empty p {
+  margin: 0 0 10px;
+}
+
+.side-empty code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+/* ---------- 专注模式 ---------- */
+.app.focus .layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app.focus .pane-left,
+.app.focus .pane-right {
+  display: none;
+}
+
+.app.focus .pane-center {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.btn.ghost.active {
+  border-color: var(--border-strong);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
 /* ---------- 状态栏 ---------- */
 .statusbar {
   flex: 0 0 26px;
@@ -646,6 +1008,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 14px;
   background: var(--panel);
   border-top: 1px solid var(--border);
@@ -653,8 +1016,21 @@ body {
   color: var(--text-faint);
 }
 
+.statusbar-left {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .statusbar-right {
+  flex: 0 0 auto;
   color: var(--text-dim);
+}
+
+.statusbar-hint {
+  margin-right: 10px;
+  color: var(--accent);
 }
 
 /* ---------- 空态 ---------- */
@@ -695,7 +1071,7 @@ body {
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 1120px) {
-  .layout {
+  .app:not(.focus) .layout {
     grid-template-columns: 200px minmax(0, 1fr) 320px;
   }
 }

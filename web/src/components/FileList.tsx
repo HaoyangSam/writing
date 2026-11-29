@@ -25,9 +25,9 @@ function formatTime(iso: string): string {
 
 export function FileList({ files, activeFile, loading, onSelect, onCreate }: FileListProps) {
   return (
-    <aside className="pane pane-left">
-      <div className="panel-head">
-        <span className="panel-title">文件</span>
+    <div className="file-pane">
+      <div className="subbar">
+        <span className="subbar-label">{files.length} 个文件</span>
         <button className="btn tiny" onClick={onCreate} disabled={loading}>
           新建
         </button>
@@ -48,6 +48,6 @@ export function FileList({ files, activeFile, loading, onSelect, onCreate }: Fil
         ))}
         {files.length === 0 && <div className="empty">workspace/ 里还没有 .md 文件</div>}
       </div>
-    </aside>
+    </div>
   )
 }
