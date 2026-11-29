@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { WORK_MODES, type WorkMode } from '../api/client'
+import { ChatPanel } from './ChatPanel'
 
 interface CopilotPanelProps {
   mode: WorkMode
@@ -7,6 +8,10 @@ interface CopilotPanelProps {
   candidateMode: WorkMode | null
   hasSelection: boolean
   selectionLength: number
+  /** 选区原文与当前章全文，只用于「AI 探讨」的上下文勾选 */
+  selectionText: string
+  docText: string
+  file: string | null
   instruction: string
   onInstructionChange: (value: string) => void
   candidate: string
@@ -36,6 +41,9 @@ export function CopilotPanel({
   candidateMode,
   hasSelection,
   selectionLength,
+  selectionText,
+  docText,
+  file,
   instruction,
   onInstructionChange,
   candidate,
@@ -114,18 +122,8 @@ export function CopilotPanel({
         </span>
       </div>
 
-      {tab === 'chat' && (
-        <div className="side-empty">
-          <div className="side-empty-title">AI 探讨还没接</div>
-          <p>
-            它需要一条独立的多轮通道：消息列表、上下文裁剪、以及不落盘的会话状态。
-            现在硬塞进单轮生成接口，会得到一个"看着像聊天、其实是改写"的东西。
-          </p>
-          <p>建议单独做：一个 `/api/ai/chat`，和正文写盘完全隔离。</p>
-        </div>
-      )}
-
-      {/* 用 hidden 而不是卸载：切到探讨再切回来，候选区的滚动位置与草稿都还在 */}
+      {/* 两个视图都常驻：切到探讨再切回来，候选区的草稿与滚动位置都还在，
+          探讨那边也不能因为换个 Tab 就把聊了一半的话题清空 */}
       <div className="copilot-body" hidden={tab !== 'candidate'}>
         <div className="instr-box">
         <textarea
@@ -198,6 +196,15 @@ export function CopilotPanel({
           接受并写入
         </button>
       </div>
+      </div>
+
+      <div className="copilot-body chat-body" hidden={tab !== 'chat'}>
+        <ChatPanel
+          hasApiKey={hasApiKey}
+          file={file}
+          docText={docText}
+          selectionText={selectionText}
+        />
       </div>
     </aside>
   )

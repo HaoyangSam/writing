@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { config, ensureWorkspaceDir, hasApiKey } from './config'
 import { aiRouter } from './routes/ai'
+import { chatRouter } from './routes/chat'
 import { filesRouter } from './routes/files'
 import { outlineRouter } from './routes/outline'
 import { styleRouter } from './routes/style'
@@ -37,6 +38,7 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api/files', filesRouter)
 app.use('/api/outline', outlineRouter)
+app.use('/api/ai/chat', chatRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/style', styleRouter)
 

@@ -1,13 +1,13 @@
 import { Router } from 'express'
 import { DeepseekError, assertConfigured, streamRewrite } from '../services/deepseek'
 import { DEFAULT_WORK_MODE, isWorkMode } from '../services/prompts'
+import { openSse } from '../services/sse'
 
 export const aiRouter = Router()
 
 const MAX_SELECTION = 20000
 const MAX_INSTRUCTION = 2000
 const MAX_FILE_LABEL = 120
-const HEARTBEAT_MS = 15000
 
 aiRouter.post('/generate', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>
@@ -43,56 +43,30 @@ aiRouter.post('/generate', async (req, res) => {
     return
   }
 
-  res.status(200).set({
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-  })
-  res.flushHeaders()
-
-  const controller = new AbortController()
-  let closed = false
-
-  // 用 res 的 close 判断客户端提前断开；writableEnded 为 true 时是正常结束。
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      closed = true
-      controller.abort()
-    }
-  })
-
-  const send = (payload: Record<string, unknown>) => {
-    if (!closed) res.write(`data: ${JSON.stringify(payload)}\n\n`)
-  }
-
-  const heartbeat = setInterval(() => {
-    if (!closed) res.write(': ping\n\n')
-  }, HEARTBEAT_MS)
+  const channel = openSse(res)
 
   try {
     for await (const chunk of streamRewrite(
       { mode, selection, before, after, instruction, file },
-      controller.signal,
+      channel.signal,
     )) {
       if (chunk.type === 'delta') {
-        send({ type: 'delta', text: chunk.text })
+        channel.send({ type: 'delta', text: chunk.text })
       } else if (chunk.type === 'truncated') {
-        send({ type: 'truncated' })
+        channel.send({ type: 'truncated' })
       }
     }
-    send({ type: 'done' })
+    channel.send({ type: 'done' })
   } catch (error) {
     const err = error instanceof DeepseekError ? error : new DeepseekError('生成失败，请稍后重试')
     // 流已开始，只能通过 SSE 帧把错误交给前端；后端本身不会因此崩溃。
     if (res.headersSent) {
-      send({ type: 'error', code: err.code, message: err.message })
+      channel.send({ type: 'error', code: err.code, message: err.message })
     } else {
       res.status(502).json({ error: { code: err.code, message: err.message } })
       return
     }
   } finally {
-    clearInterval(heartbeat)
-    if (!closed) res.end()
+    channel.end()
   }
 })

@@ -28,6 +28,9 @@ writing/
 │     ├─ routes/files.ts      # 文件列表/读取/新建/写回，唯一正文落盘入口
 │     ├─ routes/outline.ts    # 只读大纲：扫正文标题，按章节序号排序
 │     ├─ routes/ai.ts         # SSE 生成流，不含任何 fs 写能力
+│     ├─ routes/chat.ts       # SSE 多轮探讨，同样不碰文件系统
+│     ├─ services/chat.ts     # 探讨人格、上下文裁剪与留头留尾策略
+│     ├─ services/sse.ts      # 心跳、断开检测、收尾，两条流共用
 │     ├─ services/prompts.ts  # 四种工作模式与各自的 Prompt 组成
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
 │     └─ services/deepseek.ts # SDK 封装、流式收帧、错误归一化
@@ -36,7 +39,7 @@ writing/
 │  └─ src/
 │     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、专注模式
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / HistoryPanel
+│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / HistoryPanel
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
@@ -60,7 +63,9 @@ writing/
 | Tab | 内容 |
 | --- | --- |
 | 候选区 | AI 改写结果，可编辑后接受写盘 |
-| AI 探讨 | 占位，需要独立的多轮接口，不复用单轮生成 |
+| AI 探讨 | 多轮对话，可选附带当前选区或本章全文；只出文本，不写盘 |
+
+探讨的上下文由前端从编辑器内存取，后端不读文件；超过 20000 字符时留头 70%、留尾 30%，并在 `meta` 帧里如实回报送了多少字。对话不落盘、不建会话表，关掉页面即消失。
 
 **专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
 
@@ -306,6 +311,7 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
 | POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file }`；`mode` 缺省按 `literary` 处理 |
+| POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file }`；帧序 `meta → delta* → (truncated) → done` |
 
 SSE 帧格式：
 

@@ -807,6 +807,9 @@ export default function App() {
           candidateMode={candidateMode}
           hasSelection={selectedLength > 0}
           selectionLength={selectedLength}
+          selectionText={selection?.text ?? ''}
+          docText={doc}
+          file={activeFile}
           instruction={instruction}
           onInstructionChange={setInstruction}
           candidate={candidate}

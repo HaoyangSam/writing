@@ -1,0 +1,134 @@
+import { Router } from 'express'
+import { DeepseekError, assertConfigured, streamChat } from '../services/deepseek'
+import {
+  MAX_CHAT_MESSAGES,
+  MAX_CHAT_TOTAL_CHARS,
+  MAX_CONTEXT_CHARS,
+  MAX_MESSAGE_CHARS,
+  buildChatMessages,
+  clipContext,
+  isChatContextKind,
+  type ChatContextKind,
+} from '../services/chat'
+import { openSse } from '../services/sse'
+
+export const chatRouter = Router()
+
+const MAX_FILE_LABEL = 120
+
+interface ParsedTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+function parseMessages(raw: unknown): ParsedTurn[] | { code: string; message: string } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { code: 'INVALID_MESSAGES', message: 'messages 必须是非空数组' }
+  }
+  if (raw.length > MAX_CHAT_MESSAGES) {
+    return { code: 'MESSAGES_TOO_MANY', message: `对话轮次超过 ${MAX_CHAT_MESSAGES} 条` }
+  }
+
+  const turns: ParsedTurn[] = []
+  let total = 0
+
+  for (const item of raw) {
+    const turn = (item ?? {}) as Record<string, unknown>
+    // 不接受客户端传 system：人格与边界只能由服务端决定，否则一次请求就能把它变成任意工具。
+    if (turn.role !== 'user' && turn.role !== 'assistant') {
+      return { code: 'INVALID_MESSAGES', message: '角色只能是 user 或 assistant' }
+    }
+    const content = typeof turn.content === 'string' ? turn.content : ''
+    if (!content.trim()) {
+      return { code: 'INVALID_MESSAGES', message: '消息内容不能为空' }
+    }
+    if (content.length > MAX_MESSAGE_CHARS) {
+      return { code: 'MESSAGE_TOO_LONG', message: `单条消息超过 ${MAX_MESSAGE_CHARS} 字符` }
+    }
+    total += content.length
+    turns.push({ role: turn.role, content })
+  }
+
+  if (total > MAX_CHAT_TOTAL_CHARS) {
+    return { code: 'CHAT_TOO_LARGE', message: `对话总长度超过 ${MAX_CHAT_TOTAL_CHARS} 字符` }
+  }
+  if (turns[turns.length - 1].role !== 'user') {
+    return { code: 'INVALID_MESSAGES', message: '最后一条消息必须来自用户' }
+  }
+
+  return turns
+}
+
+chatRouter.post('/', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>
+
+  const parsed = parseMessages(body.messages)
+  if ('code' in parsed) {
+    res.status(400).json({ error: parsed })
+    return
+  }
+
+  const kindRaw = body.contextKind
+  if (kindRaw !== undefined && kindRaw !== null && !isChatContextKind(kindRaw)) {
+    res.status(400).json({ error: { code: 'INVALID_CONTEXT_KIND', message: '未知的上下文类型' } })
+    return
+  }
+  const contextKind: ChatContextKind = isChatContextKind(kindRaw) ? kindRaw : 'none'
+
+  // 上下文由前端从编辑器内存里取，服务端不读文件：对话链路同样不碰文件系统。
+  const contextText = typeof body.contextText === 'string' ? body.contextText : ''
+  if (contextKind !== 'none' && !contextText.trim()) {
+    res.status(400).json({ error: { code: 'EMPTY_CONTEXT', message: '勾选了附带原文，但内容为空' } })
+    return
+  }
+  if (contextText.length > MAX_CONTEXT_CHARS * 10) {
+    res.status(413).json({ error: { code: 'CONTEXT_TOO_LARGE', message: '附带的上下文过长' } })
+    return
+  }
+
+  const file = typeof body.file === 'string' ? body.file.slice(0, MAX_FILE_LABEL) : ''
+
+  try {
+    assertConfigured()
+  } catch (error) {
+    const err = error instanceof DeepseekError ? error : new DeepseekError('服务暂不可用')
+    res.status(503).json({ error: { code: err.code, message: err.message } })
+    return
+  }
+
+  const messages = buildChatMessages({ messages: parsed, contextKind, contextText, file })
+  const clipped = clipContext(contextText)
+
+  const channel = openSse(res)
+
+  try {
+    channel.send({
+      type: 'meta',
+      context: {
+        kind: contextKind,
+        chars: contextText.length,
+        truncated: clipped.truncated,
+        sentChars: contextKind === 'none' ? 0 : clipped.text.length,
+      },
+    })
+
+    for await (const chunk of streamChat(messages, channel.signal)) {
+      if (chunk.type === 'delta') {
+        channel.send({ type: 'delta', text: chunk.text })
+      } else if (chunk.type === 'truncated') {
+        channel.send({ type: 'truncated' })
+      }
+    }
+    channel.send({ type: 'done' })
+  } catch (error) {
+    const err = error instanceof DeepseekError ? error : new DeepseekError('对话失败，请稍后重试')
+    if (res.headersSent) {
+      channel.send({ type: 'error', code: err.code, message: err.message })
+    } else {
+      res.status(502).json({ error: { code: err.code, message: err.message } })
+      return
+    }
+  } finally {
+    channel.end()
+  }
+})

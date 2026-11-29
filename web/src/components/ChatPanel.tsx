@@ -1,0 +1,315 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import {
+  ApiError,
+  streamChat,
+  type ChatContextKind,
+  type ChatContextMeta,
+  type ChatMessage,
+} from '../api/client'
+
+interface ChatPanelProps {
+  hasApiKey: boolean | null
+  file: string | null
+  /** 编辑器内存里的当前章全文，用于「附带全章」 */
+  docText: string
+  /** 编辑器当前选区，用于「附带选区」 */
+  selectionText: string
+}
+
+interface ChatItem extends ChatMessage {
+  id: number
+  /** 流被中断时为 true，界面上要说明这段话没写完 */
+  incomplete?: boolean
+  /** 这条回答用到多少上下文 */
+  context?: ChatContextMeta
+}
+
+/** 与后端 MAX_CONTEXT_CHARS 对齐，仅用于提前告知截断，不参与真实裁剪。 */
+const CONTEXT_NOTICE_CHARS = 20000
+/** delta 到 UI 的合流间隔。每个 token 都重渲染一次 Markdown 会把主线程打满。 */
+const FLUSH_INTERVAL_MS = 110
+const STICK_THRESHOLD_PX = 48
+
+const STARTERS = ['这段节奏是不是拖了？', '这个人物的动机站得住吗？', '帮我想三个结尾方向']
+
+export function ChatPanel({ hasApiKey, file, docText, selectionText }: ChatPanelProps) {
+  const [items, setItems] = useState<ChatItem[]>([])
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [attach, setAttach] = useState<ChatContextKind>('none')
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const stickRef = useRef(true)
+  const abortRef = useRef<AbortController | null>(null)
+  const bufferRef = useRef('')
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const idRef = useRef(0)
+  const aliveRef = useRef(true)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      abortRef.current?.abort()
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
+    }
+  }, [])
+
+  // 把累积的文本一次性写进最后一条回答，避免每个 delta 都过一遍 Markdown 解析
+  const flush = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current)
+      flushTimerRef.current = null
+    }
+    const text = bufferRef.current
+    setItems((prev) => {
+      if (prev.length === 0) return prev
+      const last = prev[prev.length - 1]
+      if (last.role !== 'assistant' || last.content === text) return prev
+      return [...prev.slice(0, -1), { ...last, content: text }]
+    })
+  }, [])
+
+  const scheduleFlush = useCallback(() => {
+    if (flushTimerRef.current) return
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null
+      flush()
+    }, FLUSH_INTERVAL_MS)
+  }, [flush])
+
+  // 只有用户还停在底部时才自动跟随，上翻阅读时不能把人拽回来
+  const handleScroll = () => {
+    const element = listRef.current
+    if (!element) return
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+    stickRef.current = distance <= STICK_THRESHOLD_PX
+  }
+
+  useEffect(() => {
+    const element = listRef.current
+    if (!element || !stickRef.current) return
+    element.scrollTop = element.scrollHeight
+  }, [items])
+
+  const contextText =
+    attach === 'selection' ? selectionText : attach === 'file' ? docText : ''
+
+  const canSend =
+    !sending && hasApiKey !== false && Boolean(file) && draft.trim().length > 0
+
+  const send = async () => {
+    if (!canSend) return
+
+    const question = draft.trim()
+    const history: ChatMessage[] = items
+      .filter((item) => item.content.trim().length > 0)
+      .map((item) => ({ role: item.role, content: item.content }))
+
+    const userItem: ChatItem = { id: ++idRef.current, role: 'user', content: question }
+    const pendingId = ++idRef.current
+
+    setItems((prev) => [...prev, userItem, { id: pendingId, role: 'assistant', content: '' }])
+    setDraft('')
+    setError(null)
+    setSending(true)
+    bufferRef.current = ''
+    stickRef.current = true
+
+    const controller = new AbortController()
+    abortRef.current = controller
+    let failed = false
+
+    try {
+      await streamChat(
+        {
+          messages: [...history, { role: 'user', content: question }],
+          contextKind: attach,
+          contextText,
+          file: file ?? '',
+        },
+        (event) => {
+          if (event.type === 'meta') {
+            const meta = event.context
+            setItems((prev) =>
+              prev.map((item) => (item.id === pendingId ? { ...item, context: meta } : item)),
+            )
+          } else if (event.type === 'delta') {
+            bufferRef.current += event.text
+            scheduleFlush()
+          } else if (event.type === 'truncated') {
+            setError('回答达到长度上限被截断，可以让它接着说。')
+          } else if (event.type === 'error') {
+            failed = true
+            setError(event.message ?? '对话失败')
+          }
+        },
+        controller.signal,
+      )
+    } catch (err) {
+      failed = true
+      if (err instanceof ApiError) setError(err.message)
+      else if ((err as Error)?.name !== 'AbortError') {
+        setError(err instanceof Error ? err.message : '对话失败')
+      }
+    } finally {
+      flush()
+      if (!aliveRef.current) return
+      setSending(false)
+      abortRef.current = null
+      // 空回答且失败时留一条空气泡没有意义，直接删掉
+      setItems((prev) => {
+        const last = prev[prev.length - 1]
+        if (!last || last.role !== 'assistant') return prev
+        if (!last.content.trim() && failed) return prev.slice(0, -1)
+        if (controller.signal.aborted && last.content.trim()) {
+          return [...prev.slice(0, -1), { ...last, incomplete: true }]
+        }
+        return prev
+      })
+    }
+  }
+
+  const stop = () => abortRef.current?.abort()
+
+  const reset = () => {
+    abortRef.current?.abort()
+    bufferRef.current = ''
+    setItems([])
+    setError(null)
+    setDraft('')
+  }
+
+  const toggleAttach = (kind: Exclude<ChatContextKind, 'none'>) => {
+    setAttach((prev) => (prev === kind ? 'none' : kind))
+  }
+
+  const selectionCount = selectionText.length
+  const docCount = docText.length
+
+  return (
+    <div className="chat-panel">
+      <div className="chat-list" ref={listRef} onScroll={handleScroll}>
+        {items.length === 0 && (
+          <div className="chat-empty">
+            <div className="side-empty-title">跟它讨论，不让它代笔</div>
+            <p>
+              它只看得到你勾选的上下文，看不到全书。要给成品，去「候选区」生成，
+              再点接受——那边才有写盘权限。
+            </p>
+            <div className="chat-starters">
+              {STARTERS.map((text) => (
+                <button
+                  key={text}
+                  type="button"
+                  className="chat-starter"
+                  onClick={() => setDraft(text)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {items.map((item) => (
+          <div key={item.id} className={`chat-msg ${item.role}`}>
+            <div className={`chat-bubble ${item.role}`}>
+              {item.role === 'user' ? (
+                <span className="chat-plain">{item.content}</span>
+              ) : item.content ? (
+                <div className="markdown-body">
+                  <ReactMarkdown>{item.content}</ReactMarkdown>
+                </div>
+              ) : (
+                <span className="chat-typing">思考中…</span>
+              )}
+            </div>
+
+            {item.incomplete && <div className="chat-note">已中断，这段没写完</div>}
+            {item.context && item.context.kind !== 'none' && (
+              <div className="chat-note">
+                附带{item.context.kind === 'selection' ? '选区' : '全章'} {item.context.chars} 字
+                {item.context.truncated ? `，超出上限只送了 ${item.context.sentChars} 字` : ''}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {hasApiKey === false && (
+        <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
+      )}
+      {error && <div className="alert error">{error}</div>}
+
+      <div className="chat-compose">
+        <div className="chat-attach">
+          <label className={selectionCount === 0 ? 'chip disabled' : 'chip'}>
+            <input
+              type="checkbox"
+              checked={attach === 'selection'}
+              disabled={selectionCount === 0}
+              onChange={() => toggleAttach('selection')}
+            />
+            附带选区
+            <span className="chip-meta">{selectionCount > 0 ? `${selectionCount} 字` : '未选中'}</span>
+          </label>
+          <label className={docCount === 0 ? 'chip disabled' : 'chip'}>
+            <input
+              type="checkbox"
+              checked={attach === 'file'}
+              disabled={docCount === 0}
+              onChange={() => toggleAttach('file')}
+            />
+            附带全章
+            <span className="chip-meta">
+              {docCount > CONTEXT_NOTICE_CHARS ? `${docCount} 字·将截断` : `${docCount} 字`}
+            </span>
+          </label>
+        </div>
+
+        <textarea
+          className="chat-input"
+          rows={3}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            // 中文输入法组合期间按 Enter 是在选词，绝不能当成发送
+            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            void send()
+          }}
+          placeholder={
+            file
+              ? '说说你的想法，Enter 发送，Shift+Enter 换行'
+              : '先从左侧打开一章，再开始讨论'
+          }
+          disabled={!file || sending}
+          spellCheck={false}
+        />
+
+        <div className="chat-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={reset}
+            disabled={items.length === 0 && !draft}
+          >
+            新对话
+          </button>
+          {sending ? (
+            <button type="button" className="btn danger" onClick={stop}>
+              停止
+            </button>
+          ) : (
+            <button type="button" className="btn primary" onClick={() => void send()} disabled={!canSend}>
+              发送
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

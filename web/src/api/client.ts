@@ -115,6 +115,38 @@ export type StreamEvent =
   | { type: 'done' }
   | { type: 'error'; code?: string; message?: string }
 
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+/** 这轮对话带了什么上下文：什么都没带 / 当前选区 / 当前章全文。 */
+export type ChatContextKind = 'none' | 'selection' | 'file'
+
+export interface ChatInput {
+  messages: ChatMessage[]
+  contextKind: ChatContextKind
+  contextText: string
+  file: string
+}
+
+export interface ChatContextMeta {
+  kind: ChatContextKind
+  /** 前端实际交出的字符数 */
+  chars: number
+  /** 后端是否做了截断 */
+  truncated: boolean
+  /** 真正送进模型上下文的字符数 */
+  sentChars: number
+}
+
+export type ChatEvent =
+  | { type: 'meta'; context: ChatContextMeta }
+  | { type: 'delta'; text: string }
+  | { type: 'truncated' }
+  | { type: 'done' }
+  | { type: 'error'; code?: string; message?: string }
+
 async function toApiError(response: Response): Promise<ApiError> {
   let code = `HTTP_${response.status}`
   let message = `请求失败（${response.status}）`
@@ -213,22 +245,13 @@ export function restoreFile(
 }
 
 /**
- * 逐帧解析 SSE。delta 的分块粒度不固定，调用方必须做纯字符串拼接，
+ * 逐帧读取 SSE。delta 的分块粒度不固定，调用方必须做纯字符串拼接，
  * 不能插入任何空格或换行。
  */
-export async function streamGenerate(
-  input: GenerateInput,
-  onEvent: (event: StreamEvent) => void,
-  signal?: AbortSignal,
+async function readSse(
+  response: Response,
+  onFrame: (payload: Record<string, unknown>) => void,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/api/ai/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    body: JSON.stringify(input),
-    signal,
-  })
-
-  if (!response.ok) throw await toApiError(response)
   if (!response.body) throw new ApiError('当前环境不支持流式响应', 'NO_STREAM_BODY')
 
   const reader = response.body.getReader()
@@ -241,7 +264,7 @@ export async function streamGenerate(
     const payload = dataLines.map((line) => line.slice(5).trim()).join('\n')
     if (!payload) return
     try {
-      onEvent(JSON.parse(payload) as StreamEvent)
+      onFrame(JSON.parse(payload) as Record<string, unknown>)
     } catch {
       // 单帧解析失败不影响整条流
     }
@@ -264,4 +287,37 @@ export async function streamGenerate(
   } finally {
     reader.releaseLock()
   }
+}
+
+export async function streamGenerate(
+  input: GenerateInput,
+  onEvent: (event: StreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/ai/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+    signal,
+  })
+
+  if (!response.ok) throw await toApiError(response)
+  await readSse(response, (payload) => onEvent(payload as StreamEvent))
+}
+
+/** 多轮探讨。上下文由调用方从编辑器内存取，服务端不读文件。 */
+export async function streamChat(
+  input: ChatInput,
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/ai/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+    signal,
+  })
+
+  if (!response.ok) throw await toApiError(response)
+  await readSse(response, (payload) => onEvent(payload as ChatEvent))
 }

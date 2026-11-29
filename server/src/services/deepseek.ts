@@ -83,11 +83,21 @@ export interface GenerateParams {
  */
 export type StreamChunk = { type: 'delta'; text: string } | { type: 'truncated' }
 
+/** 只收纯文本轮次：当前不接 tools，也不接受客户端伪造 system 之外的角色。 */
+export interface ChatTurn {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
 const STREAM_IDLE_TIMEOUT_MS = 60_000
 const STREAM_TIMEOUT_MESSAGE = '60 秒内未收到任何增量数据，生成已中断'
 
-export async function* streamRewrite(
-  params: GenerateParams,
+/**
+ * 流式补全的唯一实现。改写与对话只有消息不同，重试、空闲超时、
+ * 截断判定这些容易出错的东西必须只有一份。
+ */
+export async function* streamCompletion(
+  messages: ChatTurn[],
   signal?: AbortSignal,
 ): AsyncGenerator<StreamChunk, void, unknown> {
   const openai = getClient()
@@ -123,7 +133,7 @@ export async function* streamRewrite(
       const stream = await openai.chat.completions.create(
         {
           model: config.deepseek.model,
-          messages: buildPromptMessages(params),
+          messages,
           stream: true,
         },
         { signal: controller.signal },
@@ -157,4 +167,18 @@ export async function* streamRewrite(
     signal?.removeEventListener('abort', onOuterAbort)
     if (!controller.signal.aborted) controller.abort()
   }
+}
+
+export function streamRewrite(
+  params: GenerateParams,
+  signal?: AbortSignal,
+): AsyncGenerator<StreamChunk, void, unknown> {
+  return streamCompletion(buildPromptMessages(params), signal)
+}
+
+export function streamChat(
+  messages: ChatTurn[],
+  signal?: AbortSignal,
+): AsyncGenerator<StreamChunk, void, unknown> {
+  return streamCompletion(messages, signal)
 }
