@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import {
   ApiError,
-  CARD_ROLE_FALLBACK,
-  CARD_ROLE_PRESETS,
   streamChat,
   type CardInput,
   type CardRecord,
@@ -11,6 +9,8 @@ import {
   type ChatContextMeta,
   type ChatMessage,
 } from '../api/client'
+import { captureNotice, draftFromFragment, draftFromReply } from '../cardCapture'
+import { CardForm, type CardDraft } from './CardForm'
 
 interface ChatPanelProps {
   hasApiKey: boolean | null
@@ -23,8 +23,10 @@ interface ChatPanelProps {
   cards: CardRecord[]
   /** 从卡片「和它聊聊」递进来的一次性开场白 */
   seed: { id: number; text: string } | null
-  /** 存为卡片：由 App 调接口并刷新卡片流 */
-  onCreateCard: (input: CardInput) => Promise<void>
+  /** 存为卡片：由 App 调接口、刷新卡片流，成功后把新卡回传给探讨区做标记 */
+  onCreateCard: (input: CardInput) => Promise<CardRecord>
+  /** 关联章节的候选：只有大纲里真实存在的正文 */
+  chapterOptions: Array<{ file: string; title: string }>
 }
 
 interface ChatItem extends ChatMessage {
@@ -45,49 +47,19 @@ const STICK_THRESHOLD_PX = 48
 
 const STARTERS = ['这段节奏是不是拖了？', '这个人物的动机站得住吗？', '帮我想三个结尾方向']
 
-interface CardDraft {
+/** 划词浮标的位置：贴着选区的尾巴，别飞出屏幕 */
+interface FragmentChip {
   messageId: number
-  name: string
-  role: string
-  summary: string
-  status: string
+  text: string
+  top: number
+  left: number
 }
 
-/** 从一条回答里抽出可直接当"一句话设定"的文本：第一段、剥掉 Markdown 标记。 */
-function toSummary(content: string): string {
-  const line = content
-    .split('\n')
-    .map((raw) => raw.trim())
-    .find((raw) => raw.length > 0 && !/^[-*_]{3,}$/.test(raw))
-  if (!line) return ''
-  return line
-    .replace(/^[#>\-*+\d.、\s]+/, '')
-    .replace(/[*_`]/g, '')
-    .slice(0, 200)
-}
-
-/**
- * 一键填表：只用规则猜，不调模型。
- *
- * 编辑体的回答以「【一、纯动作收束】」开头，这本身就是一张「设定」卡的名字；
- * 没有方括号时退到引号里的短名词（多半是人名），按「配角」处理。
- * 猜错一眼看得出来、改两个字就行，比等模型编一个无法解释的名字快。
- */
-function suggestFields(content: string): { name: string; role: string } {
-  const head = content.trim().slice(0, 400)
-
-  const bracket = /^【([^】\n]{2,24})】/.exec(head)
-  if (bracket) {
-    const cleaned = bracket[1]
-      .replace(/^[一二三四五六七八九十\d]+\s*[、.．:：]\s*/, '')
-      .trim()
-    if (cleaned) return { name: cleaned.slice(0, 20), role: '设定' }
-  }
-
-  const quoted = /[「“]([^」”\n]{2,8})[」”]/.exec(head)
-  if (quoted) return { name: quoted[1].trim(), role: '配角' }
-
-  return { name: '', role: '配角' }
+/** 正在沉淀的那张卡：来自哪条消息、预填什么、为什么这么预填 */
+interface CaptureState {
+  messageId: number
+  draft: CardDraft
+  notice: string | null
 }
 
 export function ChatPanel({
@@ -98,6 +70,7 @@ export function ChatPanel({
   cards,
   seed,
   onCreateCard,
+  chapterOptions,
 }: ChatPanelProps) {
   const [items, setItems] = useState<ChatItem[]>([])
   const [draft, setDraft] = useState('')
@@ -105,9 +78,13 @@ export function ChatPanel({
   const [error, setError] = useState<string | null>(null)
   const [attach, setAttach] = useState<ChatContextKind>('none')
 
-  const [cardDraft, setCardDraft] = useState<CardDraft | null>(null)
-  const [cardSaving, setCardSaving] = useState(false)
-  const [cardError, setCardError] = useState<string | null>(null)
+  /** 划词浮标：只在回答里有了一段有效选区时出现 */
+  const [fragment, setFragment] = useState<FragmentChip | null>(null)
+  const [capture, setCapture] = useState<CaptureState | null>(null)
+  const [captureSaving, setCaptureSaving] = useState(false)
+  const [captureError, setCaptureError] = useState<string | null>(null)
+  /** 每次打开表单换一个 key：CardForm 靠重挂载灌初值，不靠 effect 回写 */
+  const [captureSeq, setCaptureSeq] = useState(0)
   const [savedCards, setSavedCards] = useState<Record<number, string>>({})
 
   const listRef = useRef<HTMLDivElement>(null)
@@ -169,6 +146,8 @@ export function ChatPanel({
     if (!element) return
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight
     stickRef.current = distance <= STICK_THRESHOLD_PX
+    // 浮标是 fixed 定位，列表一滚就跟内容分家了
+    setFragment(null)
   }
 
   useEffect(() => {
@@ -278,52 +257,141 @@ export function ChatPanel({
     setAttach((prev) => (prev === kind ? 'none' : kind))
   }
 
-  const openCardForm = (item: ChatItem) => {
-    setCardError(null)
-    const suggestion = suggestFields(item.content)
-    setCardDraft({
-      messageId: item.id,
-      name: suggestion.name,
-      role: suggestion.role,
-      summary: toSummary(item.content),
-      status: '',
-    })
+  /** 用户自己说过的话：预填名称时优先从这里取核心词，而不是从 AI 的小标题里抠。 */
+  const lastUserText = () => {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      if (items[index].role === 'user') return items[index].content
+    }
+    return ''
   }
 
-  const submitCard = async () => {
-    if (!cardDraft || cardSaving) return
-    if (!cardDraft.name.trim() || !cardDraft.summary.trim()) {
-      setCardError('名称和一句话设定都要填')
+  const openCapture = (messageId: number, raw: string, source: 'fragment' | 'reply') => {
+    const draft =
+      source === 'fragment' ? draftFromFragment(raw, lastUserText()) : draftFromReply(raw, lastUserText())
+    setCaptureError(null)
+    setCaptureSeq((prev) => prev + 1)
+    setCapture({ messageId, draft, notice: captureNotice(source, draft, raw) })
+  }
+
+  const closeCapture = () => {
+    if (captureSaving) return
+    setCapture(null)
+    setCaptureError(null)
+  }
+
+  const submitCapture = async (next: CardDraft) => {
+    if (!capture || captureSaving) return
+    if (!next.name.trim() || !next.summary.trim()) {
+      setCaptureError('名称和一句话设定都要填')
       return
     }
 
-    setCardSaving(true)
-    setCardError(null)
-    const messageId = cardDraft.messageId
-    const name = cardDraft.name.trim()
+    setCaptureSaving(true)
+    setCaptureError(null)
+    const messageId = capture.messageId
 
     try {
-      await onCreateCard({
-        name,
-        role: cardDraft.role === CARD_ROLE_FALLBACK ? '' : cardDraft.role,
-        summary: cardDraft.summary.trim(),
-        status: cardDraft.status.trim(),
+      const card = await onCreateCard({
+        name: next.name.trim(),
+        role: next.role.trim(),
+        summary: next.summary.trim(),
+        status: next.status.trim(),
+        body: next.body,
+        chapters: next.chapters,
       })
-      setSavedCards((prev) => ({ ...prev, [messageId]: name }))
-      setCardDraft(null)
+      setSavedCards((prev) => ({ ...prev, [messageId]: card.name }))
+      setCapture(null)
     } catch (err) {
-      setCardError(err instanceof Error ? err.message : '保存失败')
+      setCaptureError(err instanceof Error ? err.message : '保存失败')
     } finally {
-      setCardSaving(false)
+      setCaptureSaving(false)
     }
   }
+
+  /**
+   * 划词存卡：选区必须落在**同一条 AI 回答**里。
+   * 跨消息、跨到用户自己的气泡都不认——那不是"从这条回答里摘一句"。
+   */
+  const handleSelection = useCallback(() => {
+    // 生成中不提供划词存卡：内容在长，选区锚点会漂
+    if (sending) return
+    // mouseup 时浏览器有时还没把选区落定，等一拍再读
+    window.setTimeout(() => {
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+        setFragment(null)
+        return
+      }
+
+      const text = selection.toString().trim()
+      if (text.length < 2) {
+        setFragment(null)
+        return
+      }
+
+      const range = selection.getRangeAt(0)
+      const elementOf = (node: Node): Element | null =>
+        node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element)
+
+      const startMessage = elementOf(range.startContainer)?.closest('[data-chat-id]')
+      const endMessage = elementOf(range.endContainer)?.closest('[data-chat-id]')
+      if (!startMessage || startMessage !== endMessage) {
+        setFragment(null)
+        return
+      }
+      if (startMessage.getAttribute('data-chat-role') !== 'assistant') {
+        setFragment(null)
+        return
+      }
+
+      const id = Number(startMessage.getAttribute('data-chat-id'))
+      if (!Number.isFinite(id)) {
+        setFragment(null)
+        return
+      }
+
+      const rect = range.getBoundingClientRect()
+      setFragment({
+        messageId: id,
+        text,
+        top: Math.min(rect.bottom + 8, window.innerHeight - 46),
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 168)),
+      })
+    }, 0)
+  }, [sending])
+
+  // 点别处、滚一下、按 Esc 都收起浮标：它只是划选后的一个临时动作
+  useEffect(() => {
+    if (!fragment) return
+
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      if (target?.closest('.chat-capture-chip')) return
+      setFragment(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFragment(null)
+    }
+
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [fragment])
+
+  // 生成过程中选区别扭：内容在长，锚点会漂，干脆不提供划词存卡
+  useEffect(() => {
+    if (sending) setFragment(null)
+  }, [sending])
 
   const selectionCount = selectionText.length
   const docCount = docText.length
 
   return (
     <div className="chat-panel">
-      <div className="chat-list" ref={listRef} onScroll={handleScroll}>
+      <div className="chat-list" ref={listRef} onScroll={handleScroll} onMouseUp={handleSelection}>
         {items.length === 0 && (
           <div className="chat-empty">
             <div className="side-empty-title">跟它讨论，不让它代笔</div>
@@ -347,8 +415,12 @@ export function ChatPanel({
         )}
 
         {items.map((item) => (
-          <div key={item.id} className={`chat-msg ${item.role}`}>
-            <div className={`chat-bubble ${item.role}`}>
+          <div
+            key={item.id}
+            className={`chat-msg ${item.role}`}
+            data-chat-id={item.id}
+            data-chat-role={item.role}
+          >            <div className={`chat-bubble ${item.role}`}>
               {item.role === 'user' ? (
                 <span className="chat-plain">{item.content}</span>
               ) : item.content ? (
@@ -371,95 +443,30 @@ export function ChatPanel({
               <div className="chat-note">带 {item.cardCount} 张人物设定</div>
             )}
 
+            {Boolean(savedCards[item.id]) && (
+              <div className="chat-note">已存入卡片库：{savedCards[item.id]}</div>
+            )}
+
+            {/*
+              整段存卡只在悬停时露头。每个气泡下面常年挂一个按钮太吵，
+              但「整条回答」这个动作仍然要留在它自己那条消息上——挪到输入框上方，
+              就说不清到底存的是哪一条了。划词存卡才是主路径。
+            */}
             {item.role === 'assistant' &&
               item.content.trim().length > 0 &&
               !sending &&
-              (savedCards[item.id] ? (
-                <div className="chat-note">已存入卡片库：{savedCards[item.id]}</div>
-              ) : (
-                <button type="button" className="chat-card-btn" onClick={() => openCardForm(item)}>
-                  存为卡片
-                </button>
-              ))}
-
-            {cardDraft?.messageId === item.id && (
-              <div className="card-form">
-                <div className="card-form-hint">已按这条回答预填，改完直接保存</div>
-                <div className="card-form-row">
-                  <input
-                    className="card-form-input"
-                    value={cardDraft.name}
-                    onChange={(event) =>
-                      setCardDraft({ ...cardDraft, name: event.target.value })
-                    }
-                    placeholder="名称，如「沈砚」"
-                    autoFocus
-                    spellCheck={false}
-                  />
-                  <select
-                    className="card-form-select"
-                    value={cardDraft.role}
-                    onChange={(event) =>
-                      setCardDraft({ ...cardDraft, role: event.target.value })
-                    }
-                  >
-                    {CARD_ROLE_PRESETS.map((role) => (
-                      <option key={role} value={role}>
-                        {role}
-                      </option>
-                    ))}
-                    <option value={CARD_ROLE_FALLBACK}>{CARD_ROLE_FALLBACK}</option>
-                  </select>
-                </div>
-
-                <textarea
-                  className="card-form-input"
-                  rows={2}
-                  value={cardDraft.summary}
-                  onChange={(event) =>
-                    setCardDraft({ ...cardDraft, summary: event.target.value })
-                  }
-                  placeholder="一句话设定：能被下次生成直接用的那种"
-                  spellCheck={false}
-                />
-
-                <div className="card-form-row">
-                  <input
-                    className="card-form-input"
-                    value={cardDraft.status}
-                    onChange={(event) =>
-                      setCardDraft({ ...cardDraft, status: event.target.value })
-                    }
-                    placeholder="状态，如「活跃」（可空）"
-                    spellCheck={false}
-                  />
-                </div>
-
-                {cardError && <div className="chat-note error">{cardError}</div>}
-
-                <div className="card-form-actions">
+              !savedCards[item.id] && (
+                <div className="chat-msg-actions">
                   <button
                     type="button"
-                    className="btn tiny ghost"
-                    onClick={() => {
-                      setCardDraft(null)
-                      setCardError(null)
-                    }}
-                    disabled={cardSaving}
+                    className="chat-capture-btn"
+                    onClick={() => openCapture(item.id, item.content, 'reply')}
+                    title="把这条回答整体存进卡片（方法论会进正传留档，一句话设定请你来写）"
                   >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    className="btn tiny primary"
-                    onClick={() => void submitCard()}
-                    disabled={cardSaving}
-                  >
-                    {cardSaving ? '保存中…' : '保存'}
+                    整段存卡
                   </button>
                 </div>
-              </div>
-            )}
+              )}
           </div>
         ))}
       </div>
@@ -548,6 +555,43 @@ export function ChatPanel({
           )}
         </div>
       </div>
+
+      {fragment && (
+        <button
+          type="button"
+          className="chat-capture-chip"
+          style={{ top: fragment.top, left: fragment.left }}
+          // 按下时别让浏览器把选区收掉，否则点完才发现选中已经没了
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            openCapture(fragment.messageId, fragment.text, 'fragment')
+            setFragment(null)
+            window.getSelection()?.removeAllRanges()
+          }}
+          title="只把选中的这一句存成卡片"
+        >
+          存为卡片
+          <span>{fragment.text.length} 字</span>
+        </button>
+      )}
+
+      {/*
+        存卡表单用和卡片流同一个覆盖层组件：字段、校验、乐观锁、快照全是一套。
+        这里曾经有个精简版内联表单，但它装不下正传与章节关联——从探讨里摘一张卡，
+        八成是要挂到当前这一章的，存完再回去补一刀才是最烦的。
+      */}
+      <CardForm
+        key={capture ? `capture-${captureSeq}` : 'closed'}
+        target={capture ? 'create' : null}
+        seed={capture?.draft ?? null}
+        notice={capture?.notice ?? null}
+        chapterOptions={chapterOptions}
+        busy={captureSaving}
+        error={captureError}
+        onSubmit={(next) => void submitCapture(next)}
+        onDuplicate={(next) => void submitCapture(next)}
+        onClose={closeCapture}
+      />
     </div>
   )
 }

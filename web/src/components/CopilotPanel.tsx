@@ -32,7 +32,9 @@ interface CopilotPanelProps {
   onPickChapterCards: () => void
   onDismissChapterHint: () => void
   onRemoveCard: (file: string) => void
-  onCreateCard: (input: CardInput) => Promise<void>
+  onCreateCard: (input: CardInput) => Promise<CardRecord>
+  /** 探讨区存卡时要挂章节，候选来自大纲（只有真实存在的正文） */
+  chapterOptions: Array<{ file: string; title: string }>
   onInstructionChange: (value: string) => void
   candidate: string
   onCandidateChange: (value: string) => void
@@ -79,6 +81,7 @@ export function CopilotPanel({
   onDismissChapterHint,
   onRemoveCard,
   onCreateCard,
+  chapterOptions,
   onInstructionChange,
   candidate,
   onCandidateChange,
@@ -344,6 +347,7 @@ export function CopilotPanel({
           cards={selectedCards}
           seed={chatSeed}
           onCreateCard={onCreateCard}
+          chapterOptions={chapterOptions}
         />
       </div>
     </aside>

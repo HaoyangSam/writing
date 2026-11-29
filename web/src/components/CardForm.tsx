@@ -13,6 +13,13 @@ export interface CardDraft {
 interface CardFormProps {
   /** null = 关闭；'create' = 新建；CardRecord = 编辑这一张 */
   target: 'create' | CardRecord | null
+  /**
+   * 新建时的预填。只在 target === 'create' 时生效。
+   * 父层用 key 重挂载灌初值，不用 effect 回写——那会把正在敲的字冲掉。
+   */
+  seed?: CardDraft | null
+  /** 预填的理由：告诉作者哪一行会被带进生成，为什么有些字段是空的 */
+  notice?: string | null
   /** 大纲里的章节，按章节顺序；关联章节只能从这里选 */
   chapterOptions: Array<{ file: string; title: string }>
   busy: boolean
@@ -35,16 +42,21 @@ const EMPTY: CardDraft = {
 const MAX_NAME = 40
 const MAX_SUMMARY = 600
 
-function toDraft(card: CardRecord | null): CardDraft {
-  if (!card) return { ...EMPTY, chapters: [] }
-  return {
-    name: card.name,
-    role: card.role,
-    summary: card.summary,
-    status: card.status,
-    body: card.body,
-    chapters: [...card.chapters],
+function toDraft(card: CardRecord | null, seed?: CardDraft | null): CardDraft {
+  if (card) {
+    return {
+      name: card.name,
+      role: card.role,
+      summary: card.summary,
+      status: card.status,
+      body: card.body,
+      chapters: [...card.chapters],
+    }
   }
+  if (seed) {
+    return { ...EMPTY, ...seed, chapters: [...seed.chapters] }
+  }
+  return { ...EMPTY, chapters: [] }
 }
 
 /**
@@ -58,6 +70,8 @@ function toDraft(card: CardRecord | null): CardDraft {
  */
 export function CardForm({
   target,
+  seed,
+  notice,
   chapterOptions,
   busy,
   error,
@@ -66,7 +80,7 @@ export function CardForm({
   onClose,
 }: CardFormProps) {
   const card = target !== null && target !== 'create' ? target : null
-  const [draft, setDraft] = useState<CardDraft>(() => toDraft(card))
+  const [draft, setDraft] = useState<CardDraft>(() => toDraft(card, seed))
   const [chapterQuery, setChapterQuery] = useState('')
   const nameRef = useRef<HTMLInputElement>(null)
 
@@ -139,10 +153,14 @@ export function CardForm({
       >
         <header className="card-editor-head">
           <div>
-            <div className="card-editor-title">{card ? '编辑卡片' : '新建卡片'}</div>
+            <div className="card-editor-title">
+              {card ? '编辑卡片' : seed ? '沉淀为卡片' : '新建卡片'}
+            </div>
             <div className="card-editor-sub">
               {card ? (
                 <code className="card-file">{card.file}</code>
+              ) : seed ? (
+                '来自探讨区摘录：只有「一句话设定」会被带进生成，正传只作存档'
               ) : (
                 '文件名由名称自动派生；重名会被拒绝，不会覆盖已有的卡'
               )}
@@ -154,6 +172,7 @@ export function CardForm({
         </header>
 
         <div className="card-editor-body">
+          {notice && <div className="card-editor-notice">{notice}</div>}
           <div className="card-editor-grid">
             <label className="field">
               <span className="field-label">名称</span>

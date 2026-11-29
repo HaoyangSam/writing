@@ -1636,10 +1636,61 @@ body {
   color: var(--danger);
 }
 
-/* ---------- 探讨区：存为卡片 ---------- */
-.chat-card-btn {
+/* ---------- 探讨区：沉淀为卡片 ---------- */
+/* 划词后贴着选区尾巴的浮标；fixed 定位，不受聊天列表滚动容器裁切 */
+.chat-capture-chip {
+  position: fixed;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: #1b2431;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  animation: capture-in 0.12s ease-out;
+}
+
+@keyframes capture-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.chat-capture-chip span {
+  color: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-capture-chip:hover {
+  background: var(--accent-soft);
+}
+
+/* 整个气泡的存卡入口只在悬停时露头：每格下面常年挂个按钮太吵 */
+.chat-msg-actions {
   align-self: flex-start;
-  margin-top: 1px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.chat-msg:hover .chat-msg-actions,
+.chat-msg:focus-within .chat-msg-actions {
+  opacity: 1;
+}
+
+.chat-capture-btn {
   padding: 1px 7px;
   border: 1px dashed var(--border-strong);
   border-radius: 5px;
@@ -1650,7 +1701,7 @@ body {
   cursor: pointer;
 }
 
-.chat-card-btn:hover {
+.chat-capture-btn:hover {
   border-color: var(--accent);
   color: var(--text);
 }
@@ -1659,62 +1710,16 @@ body {
   color: var(--danger);
 }
 
-.card-form {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 4px;
-  padding: 7px;
-  border: 1px solid var(--border);
+/* 预填说明条：告诉作者为什么有字段是空的 */
+.card-editor-notice {
+  padding: 8px 10px;
+  border: 1px solid var(--accent-soft);
+  border-left: 2px solid var(--accent);
   border-radius: 6px;
-  background: var(--panel);
-}
-
-.card-form-row {
-  display: flex;
-  gap: 5px;
-}
-
-.card-form-input {
-  flex: 1;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 4px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  resize: vertical;
-}
-
-.card-form-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.card-form-select {
-  flex: 0 0 76px;
-  padding: 4px 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 12px;
-}
-
-.card-form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.card-form-hint {
-  font-size: 10.5px;
-  color: var(--text-faint);
-  letter-spacing: 0.02em;
+  background: rgba(110, 168, 254, 0.06);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.75;
 }
 
 /* ---------- 卡片展开：小传版式 ---------- */

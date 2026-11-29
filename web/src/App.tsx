@@ -879,11 +879,12 @@ export default function App() {
   )
 
   const createCard = useCallback(
-    async (input: api.CardInput) => {
+    async (input: api.CardInput): Promise<api.CardRecord> => {
       // 失败向上抛，由探讨区的表单就地显示原因（重名、空字段等）
-      await api.createCard(input)
+      const result = await api.createCard(input)
       await refreshCards()
-      setStatus(`已存入卡片：${input.name}`)
+      setStatus(`已存入卡片：${result.card.name}`)
+      return result.card
     },
     [refreshCards],
   )
@@ -1678,6 +1679,7 @@ export default function App() {
           onDismissChapterHint={dismissChapterHint}
           onRemoveCard={(file) => setPickedCards((prev) => prev.filter((item) => item !== file))}
           onCreateCard={createCard}
+          chapterOptions={chapterOptions}
           onInstructionChange={setInstruction}
           candidate={candidate}
           onCandidateChange={setCandidate}
