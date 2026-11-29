@@ -200,8 +200,10 @@ export function CopilotPanel({
           spellCheck={false}
         />
         <div className="mode-note">
-          <span className="mode-note-label">{modeOption.label}</span>
-          {modeOption.hint}
+          {/* 只留当前模式名：长解释挂在顶栏 select 的 title 上，窄栏里一行说明就是噪音 */}
+          <span className="mode-note-label" title={modeOption.hint}>
+            {modeOption.label}
+          </span>
           {candidate && candidateModeOption && candidateModeOption.id !== modeOption.id && (
             <div className="mode-note-stale">
               下方候选由「{candidateModeOption.label}」生成；直接接受不会按当前模式重跑。
@@ -228,11 +230,11 @@ export function CopilotPanel({
 
       {selectedCards.length > 0 && (
         <div className="card-chips">
-          <span className="card-chips-label">注入设定</span>
+          <span className="card-chips-label">交给 AI 的设定</span>
           {selectedCards.map((card) => (
             <span key={card.file} className="card-chip">
               {card.name}
-              <button type="button" onClick={() => onRemoveCard(card.file)} title="取消注入">
+              <button type="button" onClick={() => onRemoveCard(card.file)} title="不再交给 AI">
                 ×
               </button>
             </span>
@@ -246,7 +248,7 @@ export function CopilotPanel({
       {chapterHint && (
         <div className="chapter-hint">
           <span className="chapter-hint-text">
-            本章关联 {chapterHint.cards.length} 张：
+            本章 {chapterHint.cards.length} 张卡：
             {chapterHint.cards
               .slice(0, 3)
               .map((card) => card.name)
@@ -256,9 +258,9 @@ export function CopilotPanel({
           <button
             className="chapter-hint-pick"
             onClick={onPickChapterCards}
-            title="勾选这些设定，随本次生成一起注入"
+            title="勾选这些设定，一起交给 AI"
           >
-            勾选
+            全部勾上
           </button>
           <button
             className="chapter-hint-close"

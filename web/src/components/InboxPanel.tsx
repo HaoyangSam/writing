@@ -106,7 +106,7 @@ export function InboxPanel(props: InboxPanelProps) {
             disabled={disabled}
             title={
               props.linkedCards > 0
-                ? `用本章关联的 ${props.linkedCards} 张卡片检查一致性`
+                ? `用本章的 ${props.linkedCards} 张卡查冲突`
                 : '本章还没有关联卡片'
             }
           >
@@ -167,7 +167,7 @@ export function InboxPanel(props: InboxPanelProps) {
         <div className="inbox-empty">
           <div className="inbox-empty-title">还没有报告</div>
           <p>
-            点「检查本章」，推演舱会拿本章关联的卡片逐条对正文，只找硬伤。
+            点「检查本章」，拿本章的卡片逐条对正文，只找硬伤。
             报告不会自动改任何东西——它先进这里，等你过目。
           </p>
         </div>

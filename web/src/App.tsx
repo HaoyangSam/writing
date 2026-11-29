@@ -6,6 +6,7 @@ import { Editor, type EditorHandle, type SelectionInfo } from './components/Edit
 import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
 import { InboxReader } from './components/InboxReader'
 import { Sidebar, type SidebarTab } from './components/Sidebar'
+import { ShortcutsDialog } from './onboarding/ShortcutsDialog'
 
 interface Snapshot {
   from: number
@@ -94,6 +95,7 @@ export default function App() {
   // 左栏与右栏的视图状态属于纯界面，不进状态机
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
   const [focusMode, setFocusMode] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
   const [outline, setOutline] = useState<api.OutlineChapter[]>([])
   const [outlineLoading, setOutlineLoading] = useState(false)
@@ -345,12 +347,32 @@ export default function App() {
       }
       // 卡片编辑器与报告阅读层开着时，Esc 归它们自己处理：
       // 先关弹层，不能顺手把专注模式也退了
-      if (event.key === 'Escape' && focusMode && !cardEditor && !inboxItem) setFocusMode(false)
+      if (event.key === 'Escape' && focusMode && !cardEditor && !inboxItem && !shortcutsOpen) {
+        setFocusMode(false)
+      }
     }
     // 用捕获阶段：CodeMirror 在主输入框上也监听 keydown，捕获能确保不被它的处理器吃掉
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [focusMode, cardEditor, inboxItem])
+  }, [focusMode, cardEditor, inboxItem, shortcutsOpen])
+
+  // `?` 唤出快捷键表。输入框/编辑器里按问号不弹——那是正文里要打的字。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && shortcutsOpen) {
+        event.stopPropagation()
+        setShortcutsOpen(false)
+        return
+      }
+      if (event.key !== '?') return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return
+      event.preventDefault()
+      setShortcutsOpen((prev) => !prev)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [shortcutsOpen])
 
   const invalidateGeneration = useCallback(() => {
     generationTokenRef.current += 1
@@ -797,7 +819,7 @@ export default function App() {
     if (room <= 0) {
       setBanner({
         type: 'warn',
-        text: `一次最多注入 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
+        text: `一次最多带 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
       })
       return
     }
@@ -824,7 +846,7 @@ export default function App() {
       if (pickedCards.length >= api.MAX_PROMPT_CARDS) {
         setBanner({
           type: 'warn',
-          text: `一次最多注入 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
+          text: `一次最多带 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
         })
         return
       }
@@ -1493,10 +1515,10 @@ export default function App() {
         </div>
         <div className="topbar-file">
           {activeFile ?? '未打开文件'}
-          {dirty && <span className="dirty-dot">未保存</span>}
+          {dirty && <span className="dirty-dot">未保存 · Ctrl+S</span>}
         </div>
         <div className="topbar-spacer" />
-        <label className="mode-picker" title="切换生成策略；文学重构以外的模式不会注入四维法则">
+        <label className="mode-picker" title="切换生成策略；文学重构以外的模式不套用四维法则">
           <span className="mode-picker-label">工作模式</span>
           <select
             className="mode-select"
@@ -1527,13 +1549,16 @@ export default function App() {
         >
           {focusMode ? '退出专注' : '专注模式'}
         </button>
-        <button
-          className="btn ghost"
-          onClick={() => void save()}
-          disabled={!activeFile || saving || restoring || accepting}
-        >
-          保存 Ctrl+S
-        </button>
+        {/* 不脏的时候它不是"可点的按钮"，只是一块灰——干脆不占位置 */}
+        {dirty && (
+          <button
+            className="btn ghost"
+            onClick={() => void save()}
+            disabled={!activeFile || saving || restoring || accepting}
+          >
+            保存 Ctrl+S
+          </button>
+        )}
       </header>
 
       {banner && (
@@ -1705,7 +1730,16 @@ export default function App() {
         <span className="statusbar-right">
           {focusMode && <span className="statusbar-hint">专注模式 · Esc 退出</span>}
           {usage && <span className="statusbar-hint">{formatUsage(usage)}</span>}
-          {hasApiKey === false ? 'API Key 未配置' : hasApiKey === true ? 'API 就绪' : ''}
+          {hasApiKey === false && <span className="statusbar-warn">API Key 未配置</span>}
+          <button
+            type="button"
+            className="statusbar-key"
+            onClick={() => setShortcutsOpen(true)}
+            title="快捷键（按 ? 也能打开）"
+            aria-label="快捷键"
+          >
+            ?
+          </button>
         </span>
       </footer>
 
@@ -1749,6 +1783,8 @@ export default function App() {
         onArchive={() => void archiveReport()}
         onClose={closeReport}
       />
+
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
     </div>
   )
 }

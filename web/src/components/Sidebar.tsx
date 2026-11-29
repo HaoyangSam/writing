@@ -66,7 +66,7 @@ const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
   { id: 'files', label: '文件', hint: 'workspace/ 下的正文' },
   { id: 'outline', label: '大纲', hint: '按章节序号排的标题结构' },
   { id: 'cards', label: '卡片流', hint: '人物与设定卡片' },
-  { id: 'inbox', label: '待审', hint: '推演舱产出的报告：看过再决定改不改' },
+  { id: 'inbox', label: '待审', hint: '查冲突的报告：看过再决定改不改' },
 ]
 
 /**

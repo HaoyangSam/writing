@@ -180,10 +180,10 @@ export function CardStream({
                       className={blocked ? 'card-pick disabled' : 'card-pick'}
                       title={
                         blocked
-                          ? `一次最多注入 ${MAX_PROMPT_CARDS} 张，先取消一张`
+                          ? `一次最多带 ${MAX_PROMPT_CARDS} 张，先取消一张`
                           : isSelected
-                            ? '取消注入'
-                            : '注入到下一次生成'
+                            ? '不再交给 AI'
+                            : '带入下一次生成'
                       }
                     >
                       <input
@@ -206,7 +206,7 @@ export function CardStream({
                       <p className="card-dossier-summary">
                         {card.summary || '（没有一句话设定）'}
                       </p>
-                      <div className="card-dossier-hint">↑ 生成时只注入这一行，正文不进提示词</div>
+                      <div className="card-dossier-hint">↑ 生成时只带这一行，正文不进提示词</div>
 
                       {card.body.trim() && <div className="card-dossier-body">{card.body.trim()}</div>}
 
