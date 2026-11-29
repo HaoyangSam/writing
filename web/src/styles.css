@@ -2259,6 +2259,7 @@ body {
 
 .chapter-hint {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 6px 10px 0;
@@ -2672,3 +2673,38 @@ body {
 .statusbar-warn {
   color: var(--danger);
 }
+
+/* ---------- T1 首现提示：一行灰字，不浮层、不定位、不抢焦点 ---------- */
+/* 出现时只做透明度淡入，不做位移——它贴在正文/回答旁边，挪动会带走视线。 */
+.onboard-hint {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  animation: onboard-fade 0.26s ease-out both;
+}
+
+/* 候选区那条提示条是横向 flex：灰字单独占一行，别把「全部勾上」挤走 */
+.chapter-hint > .onboard-hint {
+  flex-basis: 100%;
+}
+
+.chat-msg .onboard-hint {
+  padding-left: 2px;
+}
+
+@keyframes onboard-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboard-hint {
+    animation: none;
+  }
+}
+

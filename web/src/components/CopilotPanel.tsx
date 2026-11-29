@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORK_MODES, type CardInput, type CardRecord, type WorkMode } from '../api/client'
 import { diffText } from '../diff'
+import { isHintDone, shouldHintPickCards } from '../onboarding/hints'
 import { ChatPanel } from './ChatPanel'
 import { DiffView } from './DiffView'
 
@@ -270,6 +271,10 @@ export function CopilotPanel({
           >
             ×
           </button>
+          {/* T1：只在"有卡但一张没勾"时教一次；勾过一次后这条线永久消失 */}
+          {shouldHintPickCards(true, selectedCards.length, isHintDone('pickCards')) && (
+            <div className="onboard-hint">这章写到的人，可以全部勾上</div>
+          )}
         </div>
       )}
       {error && <div className="alert error">{error}</div>}

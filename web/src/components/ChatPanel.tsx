@@ -10,6 +10,7 @@ import {
   type ChatMessage,
 } from '../api/client'
 import { captureNotice, draftFromFragment, draftFromReply } from '../cardCapture'
+import { isHintDone, markHintDone, shouldHintChatCapture } from '../onboarding/hints'
 import { CardForm, type CardDraft } from './CardForm'
 
 interface ChatPanelProps {
@@ -349,6 +350,8 @@ export function ChatPanel({
         chapters: next.chapters,
       })
       setSavedCards((prev) => ({ ...prev, [messageId]: card.name }))
+      // 他真的存成功一次了：这条教学任务完成，之后永远不再出现
+      markHintDone('chatCapture')
       setCapture(null)
     } catch (err) {
       setCaptureError(err instanceof Error ? err.message : '保存失败')
@@ -438,6 +441,20 @@ export function ChatPanel({
   const selectionCount = selectionText.length
   const docCount = docText.length
 
+  /**
+   * T1 首现提示：只在"第一条回答刚落定"这一秒出现。
+   * 三个条件缺一不可：没教过（localStorage）、确实是第一条回答、不在生成中。
+   * 生成中不弹，是因为那时气泡还在长，灰字会被挤来挤去。
+   */
+  const answerIds = items
+    .filter((item) => item.role === 'assistant' && item.content.trim().length > 0)
+    .map((item) => item.id)
+  const showCaptureHint = shouldHintChatCapture(
+    answerIds.length,
+    sending,
+    isHintDone('chatCapture'),
+  )
+
   return (
     <div className="chat-panel">
       <div className="chat-list" ref={listRef} onScroll={handleScroll} onMouseUp={handleSelection}>
@@ -511,6 +528,11 @@ export function ChatPanel({
 
             {Boolean(savedCards[item.id]) && (
               <div className="chat-note">已存入卡片库：{savedCards[item.id]}</div>
+            )}
+
+            {/* 教一次就够：他学会划词之后，这行灰字永远不再出现 */}
+            {showCaptureHint && answerIds[0] === item.id && (
+              <div className="onboard-hint">选中其中一句 → 存为卡片</div>
             )}
 
             {/*

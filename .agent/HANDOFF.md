@@ -1,78 +1,69 @@
 # HANDOFF — 自包含恢复包
 
 **给三天后的我：**
-1. **停在哪**：S6 引导的 T1（两条首现提示）一行代码都没写，产品代码停在已推送的 `v0.9-beta`。
-2. **为什么停**：本轮切换为交接封存模式，只允许产出 `.agent/` 恢复包，不允许继续改产品代码。
-3. **回来第一件事**：按第 7 节新建 `web/src/onboarding/hints.ts`，再接 ChatPanel 与 CopilotPanel 两处渲染。
+1. **停在哪**：S6-T1（两条首现提示）已写完并提交，T2（三步巡游）没动。
+2. **为什么停**：等主理人真机验收 T1；本轮任务到交付为止，不擅自开新阶段。
+3. **回来第一件事**：按第 10 节验收 T1；他点头后再开第 7 节的 T2。
 
 ---
 
 ## 1. 版本与时间
 
-- 版本：`v0.9-beta`（annotated tag，指向 `f2f0571`）
+- 基线版本：`v0.9-beta`（指向 `f2f0571`）；T1 是其后的一个提交，**未打新 tag**
 - 最后更新：2026-11-29
 - 预计暂停：约 3 天
 
 ## 2. 现场快照（2026-11-29 实测）
 
-- 分支 `main`，与 `origin/main` 同步（此前 24 个提交已成功推送，网络问题解决后完成）
-- HEAD：`f2f0571 feat(onboarding): 快捷键面板 + 界面去黑话，保存按钮只在脏时出现（S6 T0/T3）`
-- 未提交变更：无（本包自身会产生 1 个提交）
-- 最近测试：
+- 分支 `main`；HEAD = 本次 T1 提交（`git log -1` 核对提交信息 `feat(onboarding): 两条首现提示…`）
+- 未提交变更：无（提交后 `git status` 应为干净）
+- 测试：
+  - `tsx .tmp/s6-hints-ssr.ts` → **21 通过 / 0 失败**
   - `tsc -p web/tsconfig.json --noEmit` → exit 0
-  - `tsc -p server/tsconfig.json --noEmit` → exit 0
-  - `tsx .tmp/s6-shortcuts-ssr.ts` → 6 通过 / 0 失败
-  - `vite build`（在 `web/` 下）→ 3.43s 成功，仅 chunk >500KB 警告（已知未处理）
+  - `vite build`（在 `web/` 下）→ 3.34s 成功，仅 chunk >500KB 警告
 
 ## 3. 目标与验收
 
-目标：S6-T1 两条首现提示，只在"正好需要"的那一秒出现，且只出现一次。
-
-验收：
-1. 首条 AI 回答下方出现灰字「选中其中一句 → 存为卡片」；成功存卡一次后永久消失。
-2. 有本章卡但一张未勾选时出现「这章写到的人，可以全部勾上」；点过一次「全部勾上」后永久消失，之后取消勾选也不再复现。
-3. 刷新后两条都不再出现；界面搜不到「推演舱」「注入」。
+- 已交付：T1 两条"首现提示"，各只教一次，`localStorage` 记 `writing.hint.<id> = 'done'`。
+- 下一目标：T2 三步巡游（载入沙盒 → 选中生成 → 接受写入），**不遮罩、事件驱动**。
+- T2 验收：清空 `workspace` 打开能三步内完成一次「改写并接受」；引导只出现一次；专注模式下自动暂停。
 
 ## 4. 已完成 / 进行中 / 阻塞
 
-- 已完成：S0 三栏、S1 卡片流、S2/2.5/2.6 卡片 CRUD 与大纲、S3 探讨、S4 推演舱 v1、S4.5 V4.1 思考、S5.1 差异审校、S5.2 划词存卡、S6 T0 文案减法 + T3 快捷键面板；`v0.9-beta` 已上云。
-- 进行中：S6-T1（0 行）。
+- 已完成：S0–S5.2、S4.5、S6 的 T0（文案减法）+ T3（`?` 快捷键面板）+ **T1（本次）**。
+- 进行中：无。
 - 阻塞：无。
-- 待用户反馈：S4 十条验收、S5.1 红色删除线观感、三条降噪建议（模式名两处重复 / 卡片动作收进「⋯」/ 状态栏缓存指标降级）。
+- 待用户反馈：T1 真机观感；S4 十条验收；S5.1 红色删除线密度。
 
-## 5. 关键约束与禁止
+## 5. 关键约束（违反即回滚）
 
-- 纯 Web：Node/Express + Vite/React + CodeMirror 6。禁止 Rust、MSVC、Android SDK、全局 npm、原生模块。
-- AI 层不碰 `fs` 写函数；落盘只能由人点「接受并写入」。
-- 后端只绑 `127.0.0.1`；`.env` 不读、不打印、不提交。
+- 纯 Web：Node/Express + Vite/React + CodeMirror 6。禁止 Rust/MSVC/Android SDK/全局 npm/原生模块。
+- AI 层不碰 `fs` 写；落盘只能由人点「接受并写入」。
+- 只监听 `127.0.0.1`；`.env` 不读不打印不提交。
 - 私有数据全部 gitignore：`workspace/`、`studio/cards/*.md`、`studio/jobs|.inbox|reports`。
 - 禁止 `git add -A`，只 add 明确文件。
-- 卡片注入只送 `summary`；设定块紧贴正文放在用户消息开头（缓存命中 86.8%）。
+- 卡片注入只送 `summary`；设定块紧贴正文放用户消息开头（缓存命中 86.8%）。
 
 ## 6. 文件地图
 
 | 路径 | 作用 | 状态 | 注意 |
 |---|---|---|---|
-| `docs/onboarding.md` | S6 设计稿（T0–T3、状态机、成本） | 已提交 | §2 的 T1 第二条写「红删绿增」，与本轮口径「全部勾上」不同，以本轮为准 |
-| `web/src/onboarding/shortcuts.ts` | 快捷键唯一数据源 | 完成 | 不要写 Tab 缩进，`basicSetup` 未绑 |
-| `web/src/onboarding/ShortcutsDialog.tsx` | `?` 唤出的弹窗 | 完成 | 纯展示，无状态 |
-| `web/src/App.tsx` | 前端状态中枢 | 稳定 | `createCard` 905、`submitCardForm` 960、两条成功分支 977/1005、`CardForm` 1764 |
-| `web/src/components/ChatPanel.tsx` | 探讨区 + 划词存卡 | 稳定 | `onCardSaved` 26、`chat-capture-chip` 638 |
-| `web/src/components/CopilotPanel.tsx` | 章节卡提示 | 稳定 | 「全部勾上」251–269，`onPickChapterCards` |
-| `web/src/styles.css` | 全部样式 | 稳定 | 末尾是 `.shortcuts-*`，新样式追加在末尾 |
+| `web/src/onboarding/hints.ts` | T1 提示的唯一读写口 | 本次新增 | 两个纯函数 `shouldHintChatCapture` / `shouldHintPickCards` 是可测点；无 `localStorage` 一律按未读 |
+| `web/src/components/ChatPanel.tsx` | 探讨区；首条回答下灰字 | 已改 | `submitCapture` 成功后 `markHintDone('chatCapture')` |
+| `web/src/components/CopilotPanel.tsx` | 候选区；提示条内灰字 | 已改 | 只在 `selectedCards.length === 0` 时出 |
+| `web/src/App.tsx` | 状态中枢 | 已改 | `createCard` / `submitCardForm` 新建分支 / `duplicateCard` 成功后 `markHintDone('chatCapture')`；`pickChapterCards` 与 `toggleCard` 加卡后 `markHintDone('pickCards')` |
+| `web/src/styles.css` | 样式 | 已改 | 末尾 `.onboard-hint` 只做 opacity 淡入；`.chapter-hint` 加了 `flex-wrap` |
+| `docs/onboarding.md` | S6 设计稿 | 已改 | T1 已改为「全部勾上」口径；差异图例顺延 |
+| `web/src/onboarding/shortcuts.ts` / `ShortcutsDialog.tsx` | T3 快捷键 | 完成 | T2 要在面板里加「重看引导」 |
 
-## 7. TODO 第一项
+## 7. TODO 第一项（T2）
 
-新建 `web/src/onboarding/hints.ts`（约 30 行）：
+1. 新建 `web/src/onboarding/steps.ts`：三步 id / 锚点（空态「一键载入演示沙盒」按钮、`.cm-editor`、「接受并写入」按钮）/ 文案 / `when()`。
+2. 新建 `useTour.ts`：`idle → running → done | skipped`，持久化 `writing.tour.v1`，模块内 emitter 收 4 个事件：`demo-loaded` / `generated` / `accepted` / `card-saved`。
+3. 新建 `Tour.tsx`：绝对定位高亮环（`box-shadow: 0 0 0 9999px rgba(0,0,0,.28)`，`pointer-events:none`），**不加遮罩层**；`ResizeObserver` + `scroll` 重算矩形；专注模式下暂停。
+4. `ShortcutsDialog` 增加「重看引导」（清 `writing.tour.v1` 并重启）。
 
-- `HINT_KEYS = { chatCapture: 'writing.hint.chatCapture', pickCards: 'writing.hint.pickCards' }`
-- `isHintDone(id)` / `markHintDone(id)`，读写 localStorage；必须 `typeof localStorage !== 'undefined'` 兜底，否则 SSR 崩。
-
-接线：
-1. `ChatPanel`：首条 assistant 消息且 `!isHintDone('chatCapture')` 时，在气泡下渲染一行灰字；`App.submitCardForm` 的两条成功分支后调用 `markHintDone('chatCapture')`。
-2. `CopilotPanel`：`chapterHint && selectedCards.length === 0 && !isHintDone('pickCards')` 时，在按钮旁渲染灰字；点「全部勾上」后 `markHintDone('pickCards')`。
-
-验证：`tsc -p web` exit 0；新增 `.tmp/s6-hints-ssr.ts` 断言两条文案与显隐；真机走一遍"首答 → 存卡 → 刷新"。
+验证：`tsc -p web` exit 0；新增 `.tmp/s6-tour-ssr.ts` 断言三步文案与 `when()` 跳过；真机清空 `workspace` 走一遍。
 
 ## 8. 恢复命令
 
@@ -82,24 +73,24 @@ npm run dev:server    # 127.0.0.1:8787
 npm run dev:web       # 必须用 localhost:5173 打开
 .\node_modules\.bin\tsc.cmd -p C:\Users\admin\Documents\writing\web\tsconfig.json --noEmit
 .\node_modules\.bin\tsc.cmd -p C:\Users\admin\Documents\writing\server\tsconfig.json --noEmit
-.\node_modules\.bin\tsx.cmd .tmp\s6-shortcuts-ssr.ts
+.\node_modules\.bin\tsx.cmd .tmp\s6-hints-ssr.ts
 # 构建：先 cd web，再 ..\node_modules\.bin\vite.cmd build
 ```
 
 ## 9. 已知坑 / UNKNOWN
 
 - PowerShell 发中文请求体必须用 Node `fetch`；`curl.exe --data` 会按 GBK 乱码。
-- `git` 不在工具 PATH：用 `C:\Program Files\Git\cmd\git.exe`，并带 `-c core.safecrlf=false`。
-- `tsx` 直跑 `.tsx` 走 classic runtime 报 `React is not defined`；组件测试须 `vite createServer({ middlewareMode:true, hmr:false })` + `ssrLoadModule`。
-- `max_tokens` 是"思考 + 回答"共用额度；正文 0 字且思考 >0 时报 `THINKING_EXHAUSTED`。
-- UNKNOWN：代理是否长期可用（曾报 `github.com:443` 连接失败，切网络后成功）。
-- UNKNOWN：`.gitignore` 中裸 `Claude*` 是否该清（可能误伤同名文件）。
+- `git` 不在 PATH：用 `C:\Program Files\Git\cmd\git.exe`，并带 `-c core.safecrlf=false`。
+- `tsx` 直跑 `.tsx` 会报 `React is not defined`；组件测试须 `vite createServer({ middlewareMode:true, hmr:false })` + `ssrLoadModule`。
+- `max_tokens` 是"思考 + 回答"共用额度；正文 0 字且思考 >0 报 `THINKING_EXHAUSTED`。
+- UNKNOWN：代理是否长期可用（曾报 `github.com:443` 失败，切网络后成功）。
+- `.gitignore` 的 `Claude*`：2026-11-29 核查已不存在，无需再处理。
 
 ## 10. 恢复验证清单
 
-- [ ] `git status` 干净，HEAD 含本包提交
-- [ ] 两端 `tsc` 均 exit 0
-- [ ] `.tmp/s6-shortcuts-ssr.ts` 6/6
-- [ ] `localhost:5173` 按 `?` 弹面板，`Esc` 可关
+- [ ] `git status` 干净；`git log -1` 是 T1 提交
+- [ ] `tsx .tmp/s6-hints-ssr.ts` → 21/21
+- [ ] 两端 `tsc` exit 0
+- [ ] 清掉 `writing.hint.*` 后：首条回答下出现灰字；存一张卡后消失，刷新不复现
+- [ ] 本章有卡未勾时提示条出现「这章写到的人，可以全部勾上」；点过一次后不复现
 - [ ] 界面搜不到「推演舱」「注入」
-- [ ] 按第 7 节接线后，首条回答能看到灰字，存卡后消失且刷新不复现

@@ -7,6 +7,7 @@ import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
 import { InboxReader } from './components/InboxReader'
 import { Sidebar, type SidebarTab } from './components/Sidebar'
 import { ShortcutsDialog } from './onboarding/ShortcutsDialog'
+import { markHintDone } from './onboarding/hints'
 
 interface Snapshot {
   from: number
@@ -826,6 +827,8 @@ export default function App() {
     const files = chapterHint.cards.slice(0, room).map((card) => card.file)
     setPickedCards((prev) => [...prev, ...files.filter((file) => !prev.includes(file))])
     setStatus(`已勾选本章 ${files.length} 张设定`)
+    // 他按过这个按钮了，「可以全部勾上」这条教学到此为止
+    markHintDone('pickCards')
   }, [chapterHint, pickedCards])
 
   const dismissChapterHint = useCallback(() => {
@@ -851,6 +854,8 @@ export default function App() {
         return
       }
       setPickedCards((prev) => [...prev, card.file])
+      // 手动勾过一张也算学会，别再用同一句话教第二遍
+      markHintDone('pickCards')
     },
     [pickedCards],
   )
@@ -908,6 +913,8 @@ export default function App() {
       const result = await api.createCard(input)
       await refreshCards()
       setStatus(`已存入卡片：${result.card.name}`)
+      // 存成过一张卡，探讨区那条「选中一句 → 存为卡片」就不用再教了
+      markHintDone('chatCapture')
       return result.card
     },
     [refreshCards],
@@ -983,6 +990,7 @@ export default function App() {
             chapters: draft.chapters,
           })
           setStatus(`已新建卡片：${result.card.name}`)
+          markHintDone('chatCapture')
         }
         await refreshCards()
         setCardEditor(null)
@@ -1013,6 +1021,7 @@ export default function App() {
         await refreshCards()
         setCardEditor(null)
         setStatus(`已另存为新卡：${result.card.name}`)
+        markHintDone('chatCapture')
       } catch (error) {
         setCardFormError(
           error instanceof Error ? `${error.message}（另存请先改个名字）` : '另存失败',
