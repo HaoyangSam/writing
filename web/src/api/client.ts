@@ -235,6 +235,41 @@ export function createCard(input: CardInput): Promise<{ ok: boolean; card: CardR
   })
 }
 
+/** 演示沙盒：空书架时的入口，产物带「示例·」前缀，随时可清。 */
+export interface DemoStatus {
+  /** workspace 里一篇正文都没有 */
+  workspaceEmpty: boolean
+  /** 磁盘上还留着演示产物 */
+  loaded: boolean
+}
+
+export interface DemoLoadResult {
+  ok: boolean
+  created: string[]
+  skipped: string[]
+  /** 载入后应打开的示例正文 */
+  file: string
+}
+
+export interface DemoClearResult {
+  ok: boolean
+  removed: string[]
+  /** 被用户改过、因此保留的文件 */
+  kept: string[]
+}
+
+export function fetchDemoStatus(): Promise<DemoStatus> {
+  return request<DemoStatus>('/api/demo')
+}
+
+export function loadDemo(): Promise<DemoLoadResult> {
+  return request<DemoLoadResult>('/api/demo/load', { method: 'POST' })
+}
+
+export function clearDemo(): Promise<DemoClearResult> {
+  return request<DemoClearResult>('/api/demo/clear', { method: 'POST' })
+}
+
 export function readFile(name: string): Promise<FileContent> {
   return request<FileContent>(`/api/files/${encodeURIComponent(name)}`)
 }

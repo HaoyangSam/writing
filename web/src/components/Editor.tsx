@@ -18,6 +18,8 @@ export interface EditorHandle {
   replaceAll: (content: string) => void
   /** 把第 line 行（1 基）滚到视口顶部并落光标，供大纲跳转使用。 */
   revealLine: (line: number) => void
+  /** 程序化选中一段并滚到视野中央，供演示沙盒「少点一下」。 */
+  selectRange: (from: number, to: number) => void
   focus: () => void
 }
 
@@ -209,6 +211,19 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       },
       focus() {
         viewRef.current?.focus()
+      },
+      selectRange(from, to) {
+        const view = viewRef.current
+        if (!view) return
+        const length = view.state.doc.length
+        const safeFrom = Math.max(0, Math.min(from, length))
+        const safeTo = Math.max(safeFrom, Math.min(to, length))
+        // 选区变化会走 updateListener → onSelection，父层拿到的就是真实选区
+        view.dispatch({
+          selection: { anchor: safeFrom, head: safeTo },
+          effects: EditorView.scrollIntoView(safeFrom, { y: 'center' }),
+        })
+        view.focus()
       },
       revealLine(line: number) {
         const view = viewRef.current

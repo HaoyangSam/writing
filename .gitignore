@@ -54,3 +54,8 @@ workspace/草稿*.md
 
 # 自动历史快照：本地保留，不进入 Git，也不参与正文列表
 workspace/.history/
+
+# ===== 演示沙盒产物：随时可重新生成，不进版本库 =====
+/studio/.demo-manifest.json
+/studio/cards/示例·*.md
+/workspace/示例·*.md

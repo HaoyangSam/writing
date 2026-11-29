@@ -59,6 +59,30 @@ function toSummary(content: string): string {
     .slice(0, 200)
 }
 
+/**
+ * 一键填表：只用规则猜，不调模型。
+ *
+ * 编辑体的回答以「【一、纯动作收束】」开头，这本身就是一张「设定」卡的名字；
+ * 没有方括号时退到引号里的短名词（多半是人名），按「配角」处理。
+ * 猜错一眼看得出来、改两个字就行，比等模型编一个无法解释的名字快。
+ */
+function suggestFields(content: string): { name: string; role: string } {
+  const head = content.trim().slice(0, 400)
+
+  const bracket = /^【([^】\n]{2,24})】/.exec(head)
+  if (bracket) {
+    const cleaned = bracket[1]
+      .replace(/^[一二三四五六七八九十\d]+\s*[、.．:：]\s*/, '')
+      .trim()
+    if (cleaned) return { name: cleaned.slice(0, 20), role: '设定' }
+  }
+
+  const quoted = /[「“]([^」”\n]{2,8})[」”]/.exec(head)
+  if (quoted) return { name: quoted[1].trim(), role: '配角' }
+
+  return { name: '', role: '配角' }
+}
+
 export function ChatPanel({
   hasApiKey,
   file,
@@ -225,10 +249,11 @@ export function ChatPanel({
 
   const openCardForm = (item: ChatItem) => {
     setCardError(null)
+    const suggestion = suggestFields(item.content)
     setCardDraft({
       messageId: item.id,
-      name: '',
-      role: CARD_ROLE_PRESETS[0],
+      name: suggestion.name,
+      role: suggestion.role,
       summary: toSummary(item.content),
       status: '',
     })
@@ -325,6 +350,7 @@ export function ChatPanel({
 
             {cardDraft?.messageId === item.id && (
               <div className="card-form">
+                <div className="card-form-hint">已按这条回答预填，改完直接保存</div>
                 <div className="card-form-row">
                   <input
                     className="card-form-input"

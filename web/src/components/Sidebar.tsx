@@ -28,6 +28,9 @@ interface SidebarProps {
   selectedCards: Set<string>
   onToggleCard: (card: CardRecord) => void
   onRefreshCards: () => void
+  demoLoaded: boolean
+  demoBusy: boolean
+  onClearDemo: () => void
 }
 
 const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
@@ -97,6 +100,9 @@ export function Sidebar(props: SidebarProps) {
             selected={props.selectedCards}
             onToggle={props.onToggleCard}
             onRefresh={props.onRefreshCards}
+            demoLoaded={props.demoLoaded}
+            demoBusy={props.demoBusy}
+            onClearDemo={props.onClearDemo}
           />
         </div>
       </div>

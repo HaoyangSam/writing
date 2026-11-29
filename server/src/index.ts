@@ -5,6 +5,7 @@ import { config, ensureStudioDir, ensureWorkspaceDir, hasApiKey } from './config
 import { aiRouter } from './routes/ai'
 import { cardsRouter } from './routes/cards'
 import { chatRouter } from './routes/chat'
+import { demoRouter } from './routes/demo'
 import { filesRouter } from './routes/files'
 import { outlineRouter } from './routes/outline'
 import { styleRouter } from './routes/style'
@@ -41,6 +42,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/files', filesRouter)
 app.use('/api/outline', outlineRouter)
 app.use('/api/cards', cardsRouter)
+app.use('/api/demo', demoRouter)
 app.use('/api/ai/chat', chatRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/style', styleRouter)

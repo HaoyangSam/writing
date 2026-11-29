@@ -78,6 +78,10 @@ export default function App() {
   /** 勾选注入的卡片文件名。顺序即勾选顺序，用于右侧 chip 展示。 */
   const [pickedCards, setPickedCards] = useState<string[]>([])
 
+  /** 演示沙盒：只在空书架时给入口，产物随时可清 */
+  const [demo, setDemo] = useState<api.DemoStatus | null>(null)
+  const [demoBusy, setDemoBusy] = useState(false)
+
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
@@ -130,6 +134,18 @@ export default function App() {
       setCardsError(error instanceof Error ? error.message : '读取卡片失败')
     } finally {
       setCardsLoading(false)
+    }
+  }, [])
+
+  const refreshDemo = useCallback(async (): Promise<api.DemoStatus | null> => {
+    try {
+      const data = await api.fetchDemoStatus()
+      setDemo(data)
+      return data
+    } catch {
+      // 演示状态读不到不影响正事，静默降级为「不提供入口」
+      setDemo(null)
+      return null
     }
   }, [])
 
@@ -204,8 +220,9 @@ export default function App() {
       const list = await refreshFiles()
       if (list.length > 0) await loadFile(list[0].name)
       void refreshCards()
+      void refreshDemo()
     })()
-  }, [refreshFiles, loadFile, refreshCards])
+  }, [refreshFiles, loadFile, refreshCards, refreshDemo])
 
   // 文件列表一变（保存、新建、外部改动）就重扫大纲。纯本地读，几十个文件是毫秒级。
   useEffect(() => {
@@ -450,6 +467,113 @@ export default function App() {
     },
     [refreshCards],
   )
+
+  /**
+   * 载入演示后选中第一段正文。
+   * 少这一下点击，「勾卡 → 生成」才是第一秒能跑通的闭环。
+   * 放在双 rAF 里：loadFile 刚换完文档，CodeMirror 要一次布局才算得出行的位置。
+   */
+  const selectFirstParagraph = useCallback(() => {
+    const apply = (attempt: number) => {
+      const editor = editorRef.current
+      // 空书架时编辑器还没挂载：等它上来，最多重试三次，不能把选区丢在空气里
+      if (!editor) {
+        if (attempt < 3) window.setTimeout(() => apply(attempt + 1), 120)
+        return
+      }
+
+      const lines = docRef.current.split('\n')
+      let offset = 0
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (trimmed && !trimmed.startsWith('#') && !trimmed.startsWith('---')) {
+          const start = offset + line.indexOf(trimmed)
+          editor.selectRange(start, start + trimmed.length)
+          return
+        }
+        offset += line.length + 1
+      }
+    }
+
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => apply(0)))
+  }, [])
+
+  const loadDemoSandbox = useCallback(async () => {
+    if (demoBusy) return
+    setDemoBusy(true)
+    try {
+      const result = await api.loadDemo()
+      await refreshFiles()
+      await refreshCards()
+      await refreshDemo()
+
+      const opened = await loadFile(result.file)
+      if (opened) {
+        setSidebarTab('cards')
+        selectFirstParagraph()
+      }
+
+      setBanner({
+        type: 'warn',
+        text:
+          result.skipped.length > 0
+            ? `演示已载入；${result.skipped.length} 个同名文件已跳过（没有覆盖）`
+            : '演示已载入：第一段已选中，勾一张卡就能点生成',
+      })
+    } catch (error) {
+      setBanner({ type: 'error', text: error instanceof Error ? error.message : '载入演示失败' })
+    } finally {
+      setDemoBusy(false)
+    }
+  }, [demoBusy, refreshFiles, refreshCards, refreshDemo, loadFile, selectFirstParagraph])
+
+  const clearDemoSandbox = useCallback(async () => {
+    if (demoBusy) return
+    if (!window.confirm('清除演示内容？只会删除没有被你修改过的示例文件。')) return
+
+    setDemoBusy(true)
+    try {
+      const result = await api.clearDemo()
+      await refreshFiles()
+      await refreshCards()
+      await refreshDemo()
+
+      // 当前打开的就是被删掉的示例：退回空状态，别让编辑器留着一份磁盘上已不存在的内容
+      const current = activeFileRef.current
+      if (current && result.removed.includes(current)) {
+        sessionRef.current += 1
+        abortRef.current?.abort()
+        abortRef.current = null
+        setGenerating(false)
+        activeFileRef.current = null
+        docRef.current = ''
+        expectedMtimeRef.current = null
+        editVersionRef.current = 0
+        setActiveFile(null)
+        setDoc('')
+        setDirty(false)
+        setSelection(null)
+        setSnapshot(null)
+        setCandidate('')
+        setCandidateMode(null)
+        setCandidateError(null)
+        setTruncated(false)
+        editorRef.current?.replaceAll('')
+      }
+
+      setBanner({
+        type: 'warn',
+        text:
+          result.kept.length > 0
+            ? `已清除 ${result.removed.length} 个示例；${result.kept.join('、')} 已被你改过，保留了`
+            : `已清除 ${result.removed.length} 个示例文件`,
+      })
+    } catch (error) {
+      setBanner({ type: 'error', text: error instanceof Error ? error.message : '清除示例失败' })
+    } finally {
+      setDemoBusy(false)
+    }
+  }, [demoBusy, refreshFiles, refreshCards, refreshDemo])
 
   const generate = useCallback(async () => {
     if (!activeFile || !selection || !selection.text.trim()) {
@@ -854,6 +978,9 @@ export default function App() {
           selectedCards={new Set(pickedCards)}
           onToggleCard={toggleCard}
           onRefreshCards={() => void refreshCards()}
+          demoLoaded={Boolean(demo?.loaded)}
+          demoBusy={demoBusy}
+          onClearDemo={() => void clearDemoSandbox()}
         />
 
         <section className="pane pane-center">
@@ -888,7 +1015,34 @@ export default function App() {
               />
             </div>
           ) : (
-            <div className="empty center">从左侧选一个 .md 文件，或点「新建」</div>
+            <div className="empty center">
+              <div className="welcome">
+                <div className="welcome-title">空书架</div>
+                <p className="welcome-text">
+                  左边「文件」可以新建一章。或者先让 AI 探讨出一条设定、存成卡片，再动笔。
+                </p>
+
+                {demo?.workspaceEmpty && (
+                  <>
+                    <button
+                      className="btn primary welcome-action"
+                      onClick={() => void loadDemoSandbox()}
+                      disabled={demoBusy}
+                    >
+                      {demoBusy ? '正在准备…' : '一键载入演示沙盒'}
+                    </button>
+                    <p className="welcome-hint">
+                      1 篇示例正文 + 2 张人物卡。载入后第一段已选中——勾一张卡、点生成，
+                      就能看见设定怎么进正文。
+                    </p>
+                  </>
+                )}
+
+                {(!demo || !demo.workspaceEmpty) && (
+                  <p className="welcome-hint">从左侧选一个 .md 文件，或点「新建」。</p>
+                )}
+              </div>
+            </div>
           )}
         </section>
 

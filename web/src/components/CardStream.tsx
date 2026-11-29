@@ -16,15 +16,31 @@ interface CardStreamProps {
   /** 达到上限时禁止继续勾选，由父层判断后提示 */
   onToggle: (card: CardRecord) => void
   onRefresh: () => void
+  /** 演示沙盒是否还在磁盘上 */
+  demoLoaded: boolean
+  demoBusy: boolean
+  onClearDemo: () => void
 }
 
 const ROLE_ORDER = [...CARD_ROLE_PRESETS, CARD_ROLE_FALLBACK]
 
 /**
  * 卡片流：只读列表 + 勾选注入。
- * 编辑与删除留给 S2——现在能在探讨区建卡、在文件里改卡，够了。
+ * 展开态按「小传」排版：姓名、身份、状态、一句话设定、正传。
+ * 232px 放不下游戏角色面板，但足够放一份干净的档案——信息密度才是沉浸感。
+ * 编辑与删除留给 S2。
  */
-export function CardStream({ cards, loading, error, selected, onToggle, onRefresh }: CardStreamProps) {
+export function CardStream({
+  cards,
+  loading,
+  error,
+  selected,
+  onToggle,
+  onRefresh,
+  demoLoaded,
+  demoBusy,
+  onClearDemo,
+}: CardStreamProps) {
   const [expanded, setExpanded] = useState<string | null>(null)
 
   const groups = useMemo(() => {
@@ -50,6 +66,15 @@ export function CardStream({ cards, loading, error, selected, onToggle, onRefres
           刷新
         </button>
       </div>
+
+      {demoLoaded && (
+        <div className="demo-strip">
+          <span>演示沙盒</span>
+          <button className="demo-strip-btn" onClick={onClearDemo} disabled={demoBusy}>
+            {demoBusy ? '处理中…' : '清除示例'}
+          </button>
+        </div>
+      )}
 
       {error && <div className="alert error compact">{error}</div>}
 
@@ -88,9 +113,10 @@ export function CardStream({ cards, loading, error, selected, onToggle, onRefres
                     >
                       <span className="card-name">{card.name}</span>
                       {card.status && <span className="card-status">{card.status}</span>}
-                      <span className={isOpen ? 'card-summary open' : 'card-summary'}>
-                        {card.summary || '（没有一句话设定）'}
-                      </span>
+                      {/* 展开后正文由小传块承担，行内不再重复一句话设定 */}
+                      {!isOpen && (
+                        <span className="card-summary">{card.summary || '（没有一句话设定）'}</span>
+                      )}
                     </button>
 
                     <label
@@ -113,13 +139,23 @@ export function CardStream({ cards, loading, error, selected, onToggle, onRefres
                   </div>
 
                   {isOpen && (
-                    <div className="card-detail">
-                      <div className="card-detail-meta">
-                        {card.role || '未分类'}
-                        {card.bodyChars > 0 ? ` · 正文 ${card.bodyChars} 字` : ''}
-                        <code className="card-file">{card.file}</code>
+                    <div className="card-dossier">
+                      <div className="card-dossier-head">
+                        <span className="card-dossier-role">{card.role || '未分类'}</span>
+                        <span className="card-dossier-name">{card.name}</span>
+                        {card.status && <span className="card-status">{card.status}</span>}
                       </div>
-                      {card.body.trim() && <div className="card-body">{card.body.trim()}</div>}
+
+                      <p className="card-dossier-summary">
+                        {card.summary || '（没有一句话设定）'}
+                      </p>
+
+                      {card.body.trim() && <div className="card-dossier-body">{card.body.trim()}</div>}
+
+                      <div className="card-dossier-foot">
+                        <code className="card-file">{card.file}</code>
+                        <span>{card.bodyChars > 0 ? `${card.bodyChars} 字` : '无正传'}</span>
+                      </div>
                     </div>
                   )}
                 </div>
