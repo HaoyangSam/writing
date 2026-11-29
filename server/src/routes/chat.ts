@@ -11,6 +11,7 @@ import {
   type ChatContextKind,
 } from '../services/chat'
 import { openSse } from '../services/sse'
+import { MAX_CONCURRENT, tryAcquireSlot } from '../services/limit'
 
 export const chatRouter = Router()
 
@@ -99,6 +100,19 @@ chatRouter.post('/', async (req, res) => {
   const messages = buildChatMessages({ messages: parsed, contextKind, contextText, file })
   const clipped = clipContext(contextText)
 
+  // 探讨与生成共用同一池子：撞的都是同一个上游 Key，没必要分成两个上限。
+  const release = tryAcquireSlot()
+  if (!release) {
+    res.setHeader('Retry-After', '3')
+    res.status(429).json({
+      error: {
+        code: 'BUSY',
+        message: `当前已有 ${MAX_CONCURRENT} 个任务在跑，请等几秒再试`,
+      },
+    })
+    return
+  }
+
   const channel = openSse(res)
 
   try {
@@ -138,5 +152,6 @@ chatRouter.post('/', async (req, res) => {
     }
   } finally {
     channel.end()
+    release()
   }
 })

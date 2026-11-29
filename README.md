@@ -34,6 +34,9 @@ writing/
 │     ├─ services/prompts.ts  # 四种工作模式、各自的 Prompt 与人物设定注入
 │     ├─ services/cards.ts    # 卡片 front-matter 解析、序列化与排序
 │     ├─ routes/cards.ts      # 卡片读取与新建（用户点击触发，非 AI 写盘）
+│     ├─ services/demo.ts     # 演示沙盒：内容清单 + 哈希校验，只删没被改过的示例
+│     ├─ routes/demo.ts       # 演示状态 / 载入 / 清除
+│     ├─ services/limit.ts    # 全局并发闸门（2），满了 429，不排队
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
 │     └─ services/deepseek.ts # SDK 封装、流式收帧、错误归一化
 ├─ web/
@@ -71,7 +74,11 @@ writing/
 
 生成时**只有你勾选的卡片**会进提示词（最多 3 张，合计 1200 字），并在系统提示里声明"若本次改写未涉及该人物，不要主动让它出场"——不加这句，模型会把设定当素材硬塞，正文里会突然多出没出场的人。
 
-探讨的上下文由前端从编辑器内存取，后端不读文件；超过 20000 字符时留头 70%、留尾 30%，并在 `meta` 帧里如实回报送了多少字。对话不落盘、不建会话表，关掉页面即消失。
+卡片展开是「小传版式」：身份标签、姓名、状态胶囊、一句话设定、正传。232px 放不下游戏角色面板，信息密度本身就是沉浸感。
+
+空书架时会提供**一键载入演示沙盒**：1 篇示例正文 + 2 张「示例·」卡片，载入后自动选中第一段并切到卡片流。示例只在 `workspace` 为空时提供，写入用 `wx` 逐个跳过同名文件，清除按内容哈希比对——你改过一个字的示例会被保留，不会被"清理"掉。
+
+探讨的上下文由前端从编辑器内存取，后端不读文件；超过 20000 字符时留头 70%、留尾 30%，并在 `meta` 帧里如实回报送了多少字。对话不落盘、不建会话表，关掉页面即消失。每条回答下的「存为卡片」是内联表单，打开时按规则预填（`【方向名】` → 设定，引号里的短名词 → 配角），不额外调模型。
 
 **专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
 
@@ -312,13 +319,16 @@ workspace/.history/<完整文件名>/
 | GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
 | GET | `/api/cards` | 卡片列表，按 主角→配角→设定→其他 分组排序 |
 | POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body? }`；同名返回 409 `CARD_EXISTS` |
+| GET | `/api/demo` | 演示沙盒状态 `{ workspaceEmpty, loaded }` |
+| POST | `/api/demo/load` | 空 `workspace` 时写入 1 篇示例正文 + 2 张「示例·」卡片；非空返回 409 `DEMO_NOT_EMPTY`，同名逐个跳过 |
+| POST | `/api/demo/clear` | 按内容哈希清除示例：没改过的删除，改过的保留并在 `kept` 里报出 |
 | POST | `/api/files` | 新建空白文档，body `{ "name": "标题.md" }` |
 | GET | `/api/files/:name` | 读取，返回 `{ name, content, mtime }` |
 | PUT | `/api/files/:name` | 整体覆盖写，body `{ "content": "...", "expectedMtime": "...", "force": false }`；`expectedMtime` 必填，mtime 不匹配返回 409 `FILE_CONFLICT`，`force: true` 才强制覆盖；覆盖前自动快照，成功响应含本次 `snapshot`，唯一正文写入口 |
 | GET | `/api/files/:name/history` | 列出该文件的历史快照，按时间倒序 |
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
-| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file }`；`mode` 缺省按 `literary` 处理 |
+| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张） |
 | POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file }`；帧序 `meta → delta* → (truncated) → done` |
 
 SSE 帧格式：
@@ -350,6 +360,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `FILE_EXISTS` | 409 | 新建时同名文件已存在 |
 | `FILE_CONFLICT` | 409 | PUT 的 `expectedMtime` 与磁盘当前 mtime 不一致，确认后才允许 `force: true` |
 | `INVALID_MODE` | 400 | 请求体带了未定义的工作模式 |
+| `BUSY` | 429 | 已有 2 条生成/探讨流在跑；带 `Retry-After: 3`，不排队 |
 | `FILE_LOCKED` | 423 | 文件被其他程序占用 |
 | `INVALID_SNAPSHOT` | 400 | 历史快照名不合法、不属于当前文件或试图越出历史目录 |
 | `SNAPSHOT_NOT_FOUND` | 404 | 指定的历史快照不存在 |

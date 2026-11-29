@@ -7,6 +7,7 @@ import {
   type CardPromptInput,
 } from '../services/prompts'
 import { openSse } from '../services/sse'
+import { MAX_CONCURRENT, tryAcquireSlot } from '../services/limit'
 
 export const aiRouter = Router()
 
@@ -80,6 +81,20 @@ aiRouter.post('/generate', async (req, res) => {
     return
   }
 
+  // 闸门放在全部校验之后：参数错了不该占并发名额。
+  // 满了直接拒绝，不排队——SSE 挂在队列里空转比说「稍等」更糟。
+  const release = tryAcquireSlot()
+  if (!release) {
+    res.setHeader('Retry-After', '3')
+    res.status(429).json({
+      error: {
+        code: 'BUSY',
+        message: `当前已有 ${MAX_CONCURRENT} 个生成任务在跑，请等几秒再试`,
+      },
+    })
+    return
+  }
+
   const channel = openSse(res)
 
   try {
@@ -113,5 +128,6 @@ aiRouter.post('/generate', async (req, res) => {
     }
   } finally {
     channel.end()
+    release()
   }
 })
