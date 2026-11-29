@@ -25,6 +25,10 @@ interface CopilotPanelProps {
   tab: 'candidate' | 'chat'
   onTabChange: (tab: 'candidate' | 'chat') => void
   chatSeed: ChatSeed | null
+  /** 本章挂了、但还没勾选的卡；只建议，不自动注入 */
+  chapterHint: { chapter: string; title: string; cards: CardRecord[] } | null
+  onPickChapterCards: () => void
+  onDismissChapterHint: () => void
   onRemoveCard: (file: string) => void
   onCreateCard: (input: CardInput) => Promise<void>
   onInstructionChange: (value: string) => void
@@ -63,6 +67,9 @@ export function CopilotPanel({
   tab,
   onTabChange,
   chatSeed,
+  chapterHint,
+  onPickChapterCards,
+  onDismissChapterHint,
   onRemoveCard,
   onCreateCard,
   onInstructionChange,
@@ -196,6 +203,33 @@ export function CopilotPanel({
 
       {hasApiKey === false && (
         <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
+      )}
+      {chapterHint && (
+        <div className="chapter-hint">
+          <span className="chapter-hint-text">
+            本章关联 {chapterHint.cards.length} 张：
+            {chapterHint.cards
+              .slice(0, 3)
+              .map((card) => card.name)
+              .join('、')}
+            {chapterHint.cards.length > 3 ? ` 等 ${chapterHint.cards.length} 张` : ''}
+          </span>
+          <button
+            className="chapter-hint-pick"
+            onClick={onPickChapterCards}
+            title="勾选这些设定，随本次生成一起注入"
+          >
+            勾选
+          </button>
+          <button
+            className="chapter-hint-close"
+            onClick={onDismissChapterHint}
+            title="这一章不需要它们，别再提示"
+            aria-label="忽略本章提示"
+          >
+            ×
+          </button>
+        </div>
       )}
       {error && <div className="alert error">{error}</div>}
       {truncated && (

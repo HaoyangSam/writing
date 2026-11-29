@@ -59,8 +59,8 @@ writing/
 | 视图 | 内容 |
 | --- | --- |
 | 文件 | `workspace/` 下的 `.md`，按修改时间倒序 |
-| 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行 |
-| 卡片流 | `studio/cards/` 下的人物与设定，按 role 分组，勾选后注入生成 |
+| 大纲 | `GET /api/outline` 返回的章节树，按章节序号排序，点击标题跳到对应行；章节右侧的数字是「这一章挂了几张卡片」 |
+| 卡片流 | `studio/cards/` 下的人物与设定，按 role 分组，勾选后注入生成；可「只看本章」，也可一键把当前章挂到某张卡上 |
 
 大纲不是第二份文件，而是**从正文标题实时解析**出来的（`server/src/routes/outline.ts`）：跳过 YAML front-matter 与围栏代码块，只认 ATX 标题；章节序号支持「第三章」「第 12 章」「01-开篇」这类写法，中文数字会先转成数字再排序。
 
@@ -71,7 +71,19 @@ writing/
 | 候选区 | AI 改写结果，可编辑后接受写盘 |
 | AI 探讨 | 多轮对话，可选附带当前选区或本章全文；只出文本，不写盘 |
 
-卡片是 `studio/cards/` 下的 `.md`，front-matter 四个字段：`name / role / summary / status`，正文体可选。`workspace/` 只放正文，策划资产不进正文目录。
+卡片是 `studio/cards/` 下的 `.md`，front-matter 四字段：`name / role / summary / status`，外加一个可选的 `chapters`（关联章节），正文体可选。`workspace/` 只放正文，策划资产不进正文目录。
+
+`chapters` 是**块列表**，存的是正文文件名——不是标题、不是章序号：
+
+```text
+chapters:
+  - 第一章 起风.md
+  - 第三章 修表.md
+```
+
+为什么是文件名：大纲是从标题实时解析出来的，标题会改、行号会变、章序号会重排，只有文件名稳定。为什么不用 `[a, b]`：中文文件名里逗号、顿号都会出现，`第一章，起风了.md` 用逗号分隔必然解析错。读的时候宽容（手写的行内逗号也认，指向已删文件的死链也照读，界面上标「已失效」），写的时候严格（只收合法的单层 `.md` 名）。
+
+挂载之后：大纲对应章节右侧出现关联数，点它把卡片流切成「只看本章」；写这一章时，候选区会出现一条 `本章关联 2 张：… · 勾选`，点一下就把这几张设定勾上（仍然受 3 张上限约束，仍然是你手动点的）。不想看见就点 × 忽略，忽略记录只存在浏览器 localStorage 里，不写盘。
 
 生成时**只有你勾选的卡片**会进提示词（最多 3 张，合计 1200 字），并在提示词里声明"若本次改写未涉及该人物，不要主动让它出场"——不加这句，模型会把设定当素材硬塞，正文里会突然多出没出场的人。
 
@@ -331,8 +343,8 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
 | GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
 | GET | `/api/cards` | 卡片列表，按 主角→配角→设定→其他 分组排序 |
-| POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body? }`；同名返回 409 `CARD_EXISTS`，总数上限 500 |
-| PUT | `/api/cards/:file` | 编辑卡片，body 同新建 + `expectedMtime`（必填）；mtime 不匹配 409 `CARD_CONFLICT` 并回 `currentMtime`，`force: true` 才覆盖；写前快照，响应含 `snapshot` |
+| POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body?, chapters? }`；同名返回 409 `CARD_EXISTS`，总数上限 500 |
+| PUT | `/api/cards/:file` | 编辑卡片，body 同新建 + `expectedMtime`（必填）；mtime 不匹配 409 `CARD_CONFLICT` 并回 `currentMtime`，`force: true` 才覆盖；**只有内容字段变了才快照**，只改 `chapters` 不占额度；响应含 `snapshot`（未快照时为 `null`） |
 | DELETE | `/api/cards/:file` | 软删：移进 `studio/cards/.trash/`（保留 50 个），返回 `trashedTo`；文件不存在 404 `CARD_NOT_FOUND` |
 | GET | `/api/demo` | 演示沙盒状态 `{ workspaceEmpty, loaded }` |
 | POST | `/api/demo/load` | 空 `workspace` 时写入 1 篇示例正文 + 2 张「示例·」卡片；非空返回 409 `DEMO_NOT_EMPTY`，同名逐个跳过 |
@@ -389,6 +401,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `CARD_LOCKED` | 423 | 卡片文件被其他程序占用 |
 | `CARDS_FULL` | 413 | 卡片已达 500 张上限 |
 | `INVALID_CARD` | 400 | 卡片名称或一句话设定为空、超长 |
+| `INVALID_CARD_CHAPTERS` | 400 | 关联章节不是数组、超过 200 条，或某项不是合法的单层 `.md` 文件名 |
 | `CARD_TOO_LARGE` | 413 | 卡片正文超过 64KB |
 | `INVALID_CARDS` | 400 | 注入的卡片超过 3 张，或缺 `name` / `summary` |
 | `AUTH_FAILED` | SSE `error` | Key 无效 |
@@ -414,6 +427,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 - 正文只存在 `workspace/` 下的 `.md`，程序不维护数据库。
 - 版本历史在 `workspace/.history/`，每个文件最近 30 个快照；它被 Git 忽略，但复制 `workspace/` 时会一并带走。
 - 卡片的编辑快照在 `studio/cards/.history/<卡名>/`（每张 5 份），删掉的卡在 `studio/cards/.trash/`（最近 50 个）。两者同样被 Git 忽略；备份 `studio/` 即可带走，误删的卡直接从 `.trash/` 挪回去。
+- 卡片与章节的关联写在卡片自己的 front-matter 里，不是一份单独的索引——拷贝一张 `.md` 出去，关联跟着走。反过来说：**以后若做正文重命名功能，必须同时迁移所有卡片里的 `chapters`**，否则关联会静默腐烂。
 - 备份：复制整个 `workspace/` 与 `studio/` 目录即可；配置另存 `server/.env`。
 - `node_modules/` 与 `web/dist/` 不需要备份，可由 `npm install` 和 `npm run build` 重建。
 

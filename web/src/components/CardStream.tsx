@@ -21,6 +21,14 @@ interface CardStreamProps {
   onDelete: (card: CardRecord) => void
   /** 带着这张卡切到「AI 探讨」 */
   onTalk: (card: CardRecord) => void
+  /** 章节文件名 → 标题，给「出现在」那行用 */
+  chapterTitles: Map<string, string>
+  /** 当前打开的正文章节；＋本章 挂的是它 */
+  activeFile: string | null
+  onToggleChapter: (card: CardRecord) => void
+  /** 只看某一章关联的卡；null = 不过滤 */
+  filterChapter: string | null
+  onClearFilter: () => void
   /** 演示沙盒是否还在磁盘上 */
   demoLoaded: boolean
   demoBusy: boolean
@@ -46,29 +54,39 @@ export function CardStream({
   onEdit,
   onDelete,
   onTalk,
+  chapterTitles,
+  activeFile,
+  onToggleChapter,
+  filterChapter,
+  onClearFilter,
   demoLoaded,
   demoBusy,
   onClearDemo,
 }: CardStreamProps) {
   const [expanded, setExpanded] = useState<string | null>(null)
 
+  const visibleCards = useMemo(
+    () => (filterChapter ? cards.filter((card) => card.chapters.includes(filterChapter)) : cards),
+    [cards, filterChapter],
+  )
+
   const groups = useMemo(() => {
     const buckets = new Map<string, CardRecord[]>()
     for (const role of ROLE_ORDER) buckets.set(role, [])
-    for (const card of cards) {
+    for (const card of visibleCards) {
       const key = displayRole(card.role)
       const bucket = buckets.get(key)
       if (bucket) bucket.push(card)
       else buckets.set(key, [card])
     }
     return [...buckets.entries()].filter(([, list]) => list.length > 0)
-  }, [cards])
+  }, [visibleCards])
 
   return (
     <div className="card-pane">
       <div className="subbar">
         <span className="subbar-label">
-          {loading ? '读取中…' : `${cards.length} 张卡片`}
+          {loading ? '读取中…' : `${visibleCards.length} 张卡片`}
           {selected.size > 0 && <span className="subbar-sub"> · 已选 {selected.size}</span>}
         </span>
         <div className="subbar-actions">
@@ -95,17 +113,37 @@ export function CardStream({
         </div>
       )}
 
+      {filterChapter && (
+        <div className="cards-filter">
+          <span className="cards-filter-text">只看：{chapterTitles.get(filterChapter) ?? filterChapter}</span>
+          <button className="cards-filter-clear" onClick={onClearFilter} title="取消过滤">
+            ×
+          </button>
+        </div>
+      )}
+
       {error && <div className="alert error compact">{error}</div>}
 
       <div className="card-list">
-        {!loading && cards.length === 0 && (
+        {!loading && visibleCards.length === 0 && (
           <div className="side-empty">
-            <div className="side-empty-title">还没有卡片</div>
-            <p>
-              三条路：点上面的「＋新建」手写一张；在右栏「AI 探讨」里聊出一条设定，点「存为卡片」；
-              或者直接往 <code>studio/cards/</code> 放一个带 front-matter 的 <code>.md</code>。
-            </p>
-            <p>勾选卡片后，下一次生成会把设定一起送进提示词——只有你勾的会进去。</p>
+            <div className="side-empty-title">
+              {filterChapter ? '这一章还没有关联卡片' : '还没有卡片'}
+            </div>
+            {filterChapter ? (
+              <p>
+                展开任意一张卡，点「＋本章」就能把它挂到「
+                {chapterTitles.get(filterChapter) ?? filterChapter}」上。
+              </p>
+            ) : (
+              <>
+                <p>
+                  三条路：点上面的「＋新建」手写一张；在右栏「AI 探讨」里聊出一条设定，点「存为卡片」；
+                  或者直接往 <code>studio/cards/</code> 放一个带 front-matter 的 <code>.md</code>。
+                </p>
+                <p>勾选卡片后，下一次生成会把设定一起送进提示词——只有你勾的会进去。</p>
+              </>
+            )}
           </div>
         )}
 
@@ -177,6 +215,17 @@ export function CardStream({
                         <span>{card.bodyChars > 0 ? `${card.bodyChars} 字` : '无正传'}</span>
                       </div>
 
+                      {card.chapters.length > 0 && (
+                        <div className="card-dossier-chapters">
+                          出现在：
+                          {card.chapters
+                            .slice(0, 3)
+                            .map((file) => chapterTitles.get(file) ?? `已失效 · ${file}`)
+                            .join('、')}
+                          {card.chapters.length > 3 ? ` 等 ${card.chapters.length} 章` : ''}
+                        </div>
+                      )}
+
                       <div className="card-dossier-actions">
                         <button
                           className="btn tiny ghost"
@@ -191,6 +240,20 @@ export function CardStream({
                           title="带着这张卡切到 AI 探讨"
                         >
                           和它聊聊
+                        </button>
+                        <button
+                          className="btn tiny ghost"
+                          onClick={() => onToggleChapter(card)}
+                          disabled={!activeFile}
+                          title={
+                            activeFile
+                              ? card.chapters.includes(activeFile)
+                                ? `把「${chapterTitles.get(activeFile) ?? activeFile}」从这张卡上摘掉`
+                                : `把当前这一章挂到这张卡上`
+                              : '先从左侧打开一章'
+                          }
+                        >
+                          {activeFile && card.chapters.includes(activeFile) ? '在本章 ✓' : '＋本章'}
                         </button>
                         <button
                           className="btn tiny ghost danger"

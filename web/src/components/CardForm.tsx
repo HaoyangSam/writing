@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CARD_ROLE_FALLBACK, CARD_ROLE_PRESETS, type CardRecord } from '../api/client'
 
 export interface CardDraft {
@@ -7,11 +7,14 @@ export interface CardDraft {
   summary: string
   status: string
   body: string
+  chapters: string[]
 }
 
 interface CardFormProps {
   /** null = 关闭；'create' = 新建；CardRecord = 编辑这一张 */
   target: 'create' | CardRecord | null
+  /** 大纲里的章节，按章节顺序；关联章节只能从这里选 */
+  chapterOptions: Array<{ file: string; title: string }>
   busy: boolean
   error: string | null
   onSubmit: (draft: CardDraft) => void
@@ -20,19 +23,27 @@ interface CardFormProps {
   onClose: () => void
 }
 
-const EMPTY: CardDraft = { name: '', role: CARD_ROLE_PRESETS[0], summary: '', status: '', body: '' }
+const EMPTY: CardDraft = {
+  name: '',
+  role: CARD_ROLE_PRESETS[0],
+  summary: '',
+  status: '',
+  body: '',
+  chapters: [],
+}
 
 const MAX_NAME = 40
 const MAX_SUMMARY = 600
 
 function toDraft(card: CardRecord | null): CardDraft {
-  if (!card) return { ...EMPTY }
+  if (!card) return { ...EMPTY, chapters: [] }
   return {
     name: card.name,
     role: card.role,
     summary: card.summary,
     status: card.status,
     body: card.body,
+    chapters: [...card.chapters],
   }
 }
 
@@ -45,9 +56,18 @@ function toDraft(card: CardRecord | null): CardDraft {
  * 初值靠父层传的 key 重挂载来灌，不靠 effect 回写：
  * 列表刷新会换掉 CardRecord 的对象引用，用 effect 同步会把正在敲的字冲掉。
  */
-export function CardForm({ target, busy, error, onSubmit, onDuplicate, onClose }: CardFormProps) {
+export function CardForm({
+  target,
+  chapterOptions,
+  busy,
+  error,
+  onSubmit,
+  onDuplicate,
+  onClose,
+}: CardFormProps) {
   const card = target !== null && target !== 'create' ? target : null
   const [draft, setDraft] = useState<CardDraft>(() => toDraft(card))
+  const [chapterQuery, setChapterQuery] = useState('')
   const nameRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -55,6 +75,34 @@ export function CardForm({ target, busy, error, onSubmit, onDuplicate, onClose }
     const timer = window.setTimeout(() => nameRef.current?.focus(), 30)
     return () => window.clearTimeout(timer)
   }, [target])
+
+  const titleByFile = useMemo(
+    () => new Map(chapterOptions.map((item) => [item.file, item.title])),
+    [chapterOptions],
+  )
+
+  // 手改文件或删掉正文后留下的引用：照样列出来，让作者知道该清哪一条
+  const orphanChapters = draft.chapters.filter((file) => !titleByFile.has(file))
+
+  const visibleChapters = useMemo(() => {
+    const query = chapterQuery.trim().toLowerCase()
+    if (!query) return chapterOptions
+    return chapterOptions.filter(
+      (item) => item.title.toLowerCase().includes(query) || item.file.toLowerCase().includes(query),
+    )
+  }, [chapterOptions, chapterQuery])
+
+  const toggleChapter = (file: string) => {
+    setDraft((current) => {
+      const has = current.chapters.includes(file)
+      return {
+        ...current,
+        chapters: has
+          ? current.chapters.filter((item) => item !== file)
+          : [...current.chapters, file],
+      }
+    })
+  }
 
   // Esc 必须能关，而且要在捕获阶段抢在 CodeMirror 和专注模式前面
   useEffect(() => {
@@ -192,10 +240,88 @@ export function CardForm({ target, busy, error, onSubmit, onDuplicate, onClose }
             <span className="field-hint">只存档，不进提示词。要影响 AI，把关键事实挪到上面那行。</span>
           </label>
 
+          <div className="field">
+            <span className="field-label">
+              关联章节
+              <span className="field-count">
+                {draft.chapters.length > 0 ? `已挂 ${draft.chapters.length} 章` : '未挂任何章节'}
+              </span>
+            </span>
+
+            {(draft.chapters.length > 0 || orphanChapters.length > 0) && (
+              <div className="chapter-chips">
+                {draft.chapters.map((file) => {
+                  const title = titleByFile.get(file)
+                  return (
+                    <span
+                      key={file}
+                      className={title ? 'chapter-chip' : 'chapter-chip orphan'}
+                      title={title ? file : `正文里已经没有这个文件：${file}`}
+                    >
+                      {title ?? `已失效 · ${file}`}
+                      <button
+                        type="button"
+                        onClick={() => toggleChapter(file)}
+                        disabled={busy}
+                        aria-label={`移除 ${title ?? file}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
+
+            {chapterOptions.length === 0 ? (
+              <span className="field-hint">
+                还没有章节。大纲是从正文标题生成的——先在 workspace/ 里写一个带 # 标题的 .md。
+              </span>
+            ) : (
+              <>
+                <input
+                  className="field-input chapter-picker-search"
+                  value={chapterQuery}
+                  onChange={(event) => setChapterQuery(event.target.value)}
+                  placeholder="搜索章节名…"
+                  spellCheck={false}
+                  disabled={busy}
+                />
+                <div className="chapter-picker">
+                  {visibleChapters.map((item) => {
+                    const checked = draft.chapters.includes(item.file)
+                    return (
+                      <label
+                        key={item.file}
+                        className={checked ? 'chapter-option checked' : 'chapter-option'}
+                        title={item.file}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={busy}
+                          onChange={() => toggleChapter(item.file)}
+                        />
+                        <span className="chapter-option-title">{item.title}</span>
+                      </label>
+                    )
+                  })}
+                  {visibleChapters.length === 0 && (
+                    <div className="chapter-option empty">没有匹配的章节</div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <span className="field-hint">
+              挂上之后，大纲那一章会显示关联数；写这一章时能一键把这几张设定带进生成。
+            </span>
+          </div>
+
           {error && <div className="alert error compact">{error}</div>}
 
           <div className="card-editor-note">
-            新建与编辑都会在写盘前自动快照（每张卡留最近 5 份）；
+            新建与编辑都会在写盘前自动快照（每张卡留最近 5 份）；只改章节关联不占快照额度。
             删除是移进 <code>studio/cards/.trash/</code>，不是物理删除。
           </div>
         </div>

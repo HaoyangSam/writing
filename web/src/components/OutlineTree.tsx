@@ -11,6 +11,12 @@ interface OutlineTreeProps {
   onRefresh: () => void
   onOpenChapter: (file: string) => void
   onJump: (file: string, line: number) => void
+  /** 每章关联的卡片数；0 或缺失就不显示徽标 */
+  cardCounts: Map<string, number>
+  /** 卡片流当前过滤到哪一章 */
+  filteredChapter: string | null
+  /** 点关联计数：在卡片流里只看这一章 */
+  onFilterCards: (file: string) => void
 }
 
 function formatWords(words: number): string {
@@ -36,6 +42,9 @@ export function OutlineTree({
   onRefresh,
   onOpenChapter,
   onJump,
+  cardCounts,
+  filteredChapter,
+  onFilterCards,
 }: OutlineTreeProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const rowRefs = useRef(new Map<string, HTMLDivElement>())
@@ -110,6 +119,21 @@ export function OutlineTree({
                   <span className="outline-name">{chapter.title}</span>
                   <span className="outline-words">{formatWords(chapter.words)}</span>
                 </button>
+
+                {/* 关联计数：只是个入口，点它不打开章节，而是把卡片流切到这一章 */}
+                {(cardCounts.get(chapter.file) ?? 0) > 0 && (
+                  <button
+                    className={
+                      filteredChapter === chapter.file
+                        ? 'outline-card-count active'
+                        : 'outline-card-count'
+                    }
+                    onClick={() => onFilterCards(chapter.file)}
+                    title={`本章关联 ${cardCounts.get(chapter.file)} 张卡片 · 点开在卡片流里只看它们`}
+                  >
+                    {cardCounts.get(chapter.file)}
+                  </button>
+                )}
               </div>
 
               {open && hasChildren && (

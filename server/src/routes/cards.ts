@@ -5,6 +5,7 @@ import { config } from '../config'
 import {
   CARD_ROLE_PRESETS,
   MAX_CARD_BODY,
+  MAX_CARD_CHAPTERS,
   MAX_CARD_FILE_BYTES,
   MAX_CARD_NAME,
   MAX_CARD_ROLE,
@@ -12,8 +13,11 @@ import {
   MAX_CARD_SUMMARY,
   MAX_CARDS,
   compareCards,
+  dedupeChapters,
+  isValidChapterFile,
   sanitizeCardFile,
   serializeCard,
+  splitFrontMatter,
   toCardRecord,
   type CardFields,
   type CardRecord,
@@ -68,6 +72,46 @@ function parseFields(raw: unknown): ParsedFields {
     }
   }
 
+  const rawChapters = body.chapters
+  let chapters: string[] = []
+  if (rawChapters !== undefined && rawChapters !== null) {
+    if (!Array.isArray(rawChapters)) {
+      return { ok: false, status: 400, code: 'INVALID_CARD_CHAPTERS', message: 'chapters 必须是数组' }
+    }
+    if (rawChapters.length > MAX_CARD_CHAPTERS) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_CARD_CHAPTERS',
+        message: `一张卡最多关联 ${MAX_CARD_CHAPTERS} 个章节`,
+      }
+    }
+    const picked: string[] = []
+    for (const item of rawChapters) {
+      if (typeof item !== 'string') {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_CARD_CHAPTERS',
+          message: 'chapters 的每一项都必须是文件名',
+        }
+      }
+      const name = item.trim()
+      if (!name) continue
+      // 写严：只收合法的单层 .md 名。读宽，是为了容得下外面手改过的文件。
+      if (!isValidChapterFile(name)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_CARD_CHAPTERS',
+          message: `不是合法的正文章节名：${name}`,
+        }
+      }
+      picked.push(name)
+    }
+    chapters = dedupeChapters(picked)
+  }
+
   return {
     ok: true,
     fields: {
@@ -75,6 +119,7 @@ function parseFields(raw: unknown): ParsedFields {
       role: str(body.role).slice(0, MAX_CARD_ROLE),
       summary: summary.slice(0, MAX_CARD_SUMMARY),
       status: str(body.status).slice(0, MAX_CARD_STATUS),
+      chapters,
     },
     body: text,
   }
@@ -113,6 +158,7 @@ cardsRouter.get('/', async (_req, res, next) => {
             role: '',
             summary: '（文件超过 256KB，未解析）',
             status: '',
+            chapters: [],
             body: '',
             bodyChars: 0,
             mtime: info.mtime.toISOString(),
@@ -232,7 +278,22 @@ cardsRouter.put('/:file', async (req, res, next) => {
   }
 
   try {
-    const snapshot = await snapshotCard(file)
+    const beforeRaw = await readFile(absolute, 'utf8')
+    const { data: beforeData, body: beforeBody } = splitFrontMatter(beforeRaw)
+
+    /**
+     * 只改章节关联时不占快照额度。
+     * 关系是可重建的低价值数据，内容不是——点几下「＋本章」把 5 份正文快照挤没了，
+     * 是那种一年后才会发现、发现时已经没救的损失。
+     */
+    const contentChanged =
+      (beforeData.name ?? '').trim() !== parsed.fields.name ||
+      (beforeData.role ?? '').trim() !== parsed.fields.role ||
+      (beforeData.summary ?? '').trim() !== parsed.fields.summary ||
+      (beforeData.status ?? '').trim() !== parsed.fields.status ||
+      beforeBody.trim() !== parsed.body.trim()
+
+    const snapshot = contentChanged ? await snapshotCard(file) : null
     const content = serializeCard(parsed.fields, parsed.body)
 
     // 快照后再校验一次，缩小"校验通过、rename 之前被外部改掉"的窗口

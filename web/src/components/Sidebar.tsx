@@ -21,6 +21,11 @@ interface SidebarProps {
   onRefreshOutline: () => void
   onOpenChapter: (file: string) => void
   onJumpHeading: (file: string, line: number) => void
+  /** 每章挂了多少张卡；大纲行右侧的小计数 */
+  cardCountByChapter: Map<string, number>
+  /** 点大纲上的关联计数：把卡片流切成只看这一章；null = 取消过滤 */
+  onFilterCardsByChapter: (file: string | null) => void
+  filteredChapter: string | null
 
   cards: CardRecord[]
   cardsLoading: boolean
@@ -32,6 +37,9 @@ interface SidebarProps {
   onEditCard: (card: CardRecord) => void
   onDeleteCard: (card: CardRecord) => void
   onTalkCard: (card: CardRecord) => void
+  /** 卡片上「出现在」用的章节标题 */
+  chapterTitles: Map<string, string>
+  onToggleChapter: (card: CardRecord) => void
   demoLoaded: boolean
   demoBusy: boolean
   onClearDemo: () => void
@@ -93,6 +101,9 @@ export function Sidebar(props: SidebarProps) {
             onRefresh={props.onRefreshOutline}
             onOpenChapter={props.onOpenChapter}
             onJump={props.onJumpHeading}
+            cardCounts={props.cardCountByChapter}
+            filteredChapter={props.filteredChapter}
+            onFilterCards={props.onFilterCardsByChapter}
           />
         </div>
 
@@ -108,6 +119,11 @@ export function Sidebar(props: SidebarProps) {
             onEdit={props.onEditCard}
             onDelete={props.onDeleteCard}
             onTalk={props.onTalkCard}
+            chapterTitles={props.chapterTitles}
+            activeFile={props.activeFile}
+            onToggleChapter={props.onToggleChapter}
+            filterChapter={props.filteredChapter}
+            onClearFilter={() => props.onFilterCardsByChapter(null)}
             demoLoaded={props.demoLoaded}
             demoBusy={props.demoBusy}
             onClearDemo={props.onClearDemo}

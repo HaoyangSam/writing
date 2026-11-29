@@ -15,6 +15,29 @@ interface Snapshot {
 type Banner = { type: 'error' | 'warn'; text: string } | null
 
 const MODE_STORAGE_KEY = 'writing.workMode'
+const CHAPTER_HINTS_KEY = 'writing.chapterHints'
+
+/**
+ * 每章被「忽略」的卡片文件名。
+ * 只存在浏览器里：这是界面的记性，不是写作数据——换台机器重新提示一次，不丢东西。
+ */
+function readChapterHints(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(CHAPTER_HINTS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    const result: Record<string, string[]> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(value)) {
+        result[key] = value.filter((item): item is string => typeof item === 'string')
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
 
 /** 状态栏上的缓存命中率：把不可见的成本变成一眼能看到的数字。 */
 function formatUsage(usage: api.UsageInfo): string {
@@ -87,6 +110,11 @@ export default function App() {
   const [copilotTab, setCopilotTab] = useState<'candidate' | 'chat'>('candidate')
   const [chatSeed, setChatSeed] = useState<ChatSeed | null>(null)
 
+  /** 卡片流「只看本章」的过滤；null = 不过滤 */
+  const [cardsFilter, setCardsFilter] = useState<string | null>(null)
+  /** 每章被忽略的提示条卡片，localStorage 持久化 */
+  const [chapterHints, setChapterHints] = useState<Record<string, string[]>>(readChapterHints)
+
   /** 演示沙盒：只在空书架时给入口，产物随时可清 */
   const [demo, setDemo] = useState<api.DemoStatus | null>(null)
   const [demoBusy, setDemoBusy] = useState(false)
@@ -94,6 +122,7 @@ export default function App() {
   const editorRef = useRef<EditorHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const savingRef = useRef(false)
+  const chapterLinkRef = useRef(false)
   const bootedRef = useRef(false)
   const modeRef = useRef<api.WorkMode>(mode)
   modeRef.current = mode
@@ -450,6 +479,83 @@ export default function App() {
     [pickedCards, cards],
   )
 
+  /** 大纲是章节的唯一来源：关联只能指向大纲里真实存在的文件。 */
+  const chapterOptions = useMemo(
+    () => outline.map((chapter) => ({ file: chapter.file, title: chapter.title })),
+    [outline],
+  )
+
+  const chapterTitles = useMemo(
+    () => new Map(outline.map((chapter) => [chapter.file, chapter.title])),
+    [outline],
+  )
+
+  /** 反向索引：每章挂了多少张卡。卡片最多 500 张，前端内存里算，不打接口。 */
+  const cardCountByChapter = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const card of cards) {
+      for (const file of new Set(card.chapters)) {
+        counts.set(file, (counts.get(file) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [cards])
+
+  /**
+   * 候选区提示条的数据：本章挂了、但还没勾选、也没被忽略的卡。
+   * 只建议，不自动注入——手动勾选这条红线不动。
+   */
+  const chapterHint = useMemo(() => {
+    if (!activeFile) return null
+    // 已经勾满 3 张时不再提示：一个点不动的建议就是噪音
+    if (pickedCards.length >= api.MAX_PROMPT_CARDS) return null
+    const dismissed = new Set(chapterHints[activeFile] ?? [])
+    const linked = cards.filter(
+      (card) =>
+        card.chapters.includes(activeFile) &&
+        !pickedCards.includes(card.file) &&
+        !dismissed.has(card.file),
+    )
+    if (linked.length === 0) return null
+    return {
+      chapter: activeFile,
+      title: chapterTitles.get(activeFile) ?? activeFile,
+      cards: linked,
+    }
+  }, [activeFile, cards, pickedCards, chapterHints, chapterTitles])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAPTER_HINTS_KEY, JSON.stringify(chapterHints))
+    } catch {
+      // 隐私模式下写不进去，忽略：提示条多出现几次不是错误
+    }
+  }, [chapterHints])
+
+  const pickChapterCards = useCallback(() => {
+    if (!chapterHint) return
+    const room = api.MAX_PROMPT_CARDS - pickedCards.length
+    if (room <= 0) {
+      setBanner({
+        type: 'warn',
+        text: `一次最多注入 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
+      })
+      return
+    }
+    const files = chapterHint.cards.slice(0, room).map((card) => card.file)
+    setPickedCards((prev) => [...prev, ...files.filter((file) => !prev.includes(file))])
+    setStatus(`已勾选本章 ${files.length} 张设定`)
+  }, [chapterHint, pickedCards])
+
+  const dismissChapterHint = useCallback(() => {
+    if (!activeFile || !chapterHint) return
+    const files = chapterHint.cards.map((card) => card.file)
+    setChapterHints((prev) => {
+      const merged = new Set([...(prev[activeFile] ?? []), ...files])
+      return { ...prev, [activeFile]: [...merged] }
+    })
+  }, [activeFile, chapterHint])
+
   const toggleCard = useCallback(
     (card: api.CardRecord) => {
       if (pickedCards.includes(card.file)) {
@@ -466,6 +572,53 @@ export default function App() {
       setPickedCards((prev) => [...prev, card.file])
     },
     [pickedCards],
+  )
+
+  /**
+   * 「＋本章」：把当前打开的这一章挂到卡片上 / 摘下来。
+   * 走的是同一条 PUT，但只改 chapters，所以后端不会为它消耗快照额度。
+   */
+  const toggleChapterLink = useCallback(
+    async (card: api.CardRecord) => {
+      if (!activeFile) {
+        setBanner({ type: 'warn', text: '先从左侧打开一章，再挂关联' })
+        return
+      }
+      if (chapterLinkRef.current) return
+      chapterLinkRef.current = true
+
+      const linked = card.chapters.includes(activeFile)
+      const chapters = linked
+        ? card.chapters.filter((file) => file !== activeFile)
+        : [...card.chapters, activeFile]
+
+      try {
+        await api.updateCard(card.file, {
+          name: card.name,
+          role: card.role,
+          summary: card.summary,
+          status: card.status,
+          body: card.body,
+          chapters,
+          expectedMtime: card.mtime,
+        })
+        await refreshCards()
+        setStatus(linked ? `「${card.name}」已从本章摘掉` : `「${card.name}」已挂到本章`)
+      } catch (error) {
+        if (error instanceof api.ApiError && error.code === 'CARD_CONFLICT') {
+          await refreshCards()
+          setBanner({ type: 'warn', text: '这张卡刚在别处改过，已刷新，请再点一次' })
+        } else {
+          setBanner({
+            type: 'error',
+            text: error instanceof Error ? error.message : '挂载失败',
+          })
+        }
+      } finally {
+        chapterLinkRef.current = false
+      }
+    },
+    [activeFile, refreshCards],
   )
 
   const createCard = useCallback(
@@ -505,6 +658,7 @@ export default function App() {
       summary: draft.summary.trim(),
       status: draft.status.trim(),
       body: draft.body,
+      chapters: draft.chapters,
     }
     try {
       return await api.updateCard(target.file, { ...input, expectedMtime: target.mtime })
@@ -544,6 +698,7 @@ export default function App() {
             summary: draft.summary.trim(),
             status: draft.status.trim(),
             body: draft.body,
+            chapters: draft.chapters,
           })
           setStatus(`已新建卡片：${result.card.name}`)
         }
@@ -571,6 +726,7 @@ export default function App() {
           summary: draft.summary.trim(),
           status: draft.status.trim(),
           body: draft.body,
+          chapters: draft.chapters,
         })
         await refreshCards()
         setCardEditor(null)
@@ -1144,6 +1300,17 @@ export default function App() {
           onRefreshOutline={() => void refreshOutline()}
           onOpenChapter={(file) => openChapterAt(file)}
           onJumpHeading={openChapterAt}
+          cardCountByChapter={cardCountByChapter}
+          filteredChapter={cardsFilter}
+          onFilterCardsByChapter={(file) => {
+            if (!file) {
+              setCardsFilter(null)
+              return
+            }
+            // 再点同一个计数＝取消过滤；切到别的章节＝直接换过去
+            setCardsFilter((prev) => (prev === file ? null : file))
+            setSidebarTab('cards')
+          }}
           cards={cards}
           cardsLoading={cardsLoading}
           cardsError={cardsError}
@@ -1154,6 +1321,8 @@ export default function App() {
           onEditCard={openEditCard}
           onDeleteCard={(card) => void removeCard(card)}
           onTalkCard={talkAboutCard}
+          chapterTitles={chapterTitles}
+          onToggleChapter={(card) => void toggleChapterLink(card)}
           demoLoaded={Boolean(demo?.loaded)}
           demoBusy={demoBusy}
           onClearDemo={() => void clearDemoSandbox()}
@@ -1235,6 +1404,9 @@ export default function App() {
           tab={copilotTab}
           onTabChange={setCopilotTab}
           chatSeed={chatSeed}
+          chapterHint={chapterHint}
+          onPickChapterCards={pickChapterCards}
+          onDismissChapterHint={dismissChapterHint}
           onRemoveCard={(file) => setPickedCards((prev) => prev.filter((item) => item !== file))}
           onCreateCard={createCard}
           onInstructionChange={setInstruction}
@@ -1286,6 +1458,7 @@ export default function App() {
           cardEditor === null ? 'closed' : cardEditor === 'create' ? 'create' : cardEditor.file
         }
         target={cardEditor}
+        chapterOptions={chapterOptions}
         busy={cardSaving}
         error={cardFormError}
         onSubmit={(draft) => void submitCardForm(draft)}

@@ -66,6 +66,8 @@ export interface CardRecord {
   role: string
   summary: string
   status: string
+  /** 关联章节：正文文件名，空数组＝没挂 */
+  chapters: string[]
   body: string
   bodyChars: number
   mtime: string
@@ -77,6 +79,7 @@ export interface CardInput {
   summary: string
   status: string
   body?: string
+  chapters?: string[]
 }
 
 export const CARD_ROLE_PRESETS = ['主角', '配角', '设定'] as const

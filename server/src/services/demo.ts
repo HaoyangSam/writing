@@ -117,6 +117,8 @@ const DEMO_CARD_PERSON = serializeCard(
     // 注入只送 summary，不送正文：「只用右手」必须写在这一行里，否则模型看不到
     summary: '修表匠，左手断指，所有的活都只用右手；四十年只做一件事：让停摆的东西重新走起来。',
     status: '在店',
+    // 挂到示例正文上：新功能（本章关联）第一次载入就能被看见
+    chapters: [DEMO_BODY_NAME],
   },
   `六十岁，背有点驼，话少。左手断了两根手指，断面早就圆了，像两枚旧纽扣。
 
@@ -130,6 +132,7 @@ const DEMO_CARD_PLACE = serializeCard(
     role: '设定',
     summary: '城南老街二楼的修表铺，柜台玻璃下压着七张没人来取的取件单。',
     status: '常驻',
+    chapters: [DEMO_BODY_NAME],
   },
   `楼梯窄，木板被几十年的鞋底磨得发亮，扶手上一层包浆。
 
