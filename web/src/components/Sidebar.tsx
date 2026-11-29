@@ -28,6 +28,10 @@ interface SidebarProps {
   selectedCards: Set<string>
   onToggleCard: (card: CardRecord) => void
   onRefreshCards: () => void
+  onCreateCard: () => void
+  onEditCard: (card: CardRecord) => void
+  onDeleteCard: (card: CardRecord) => void
+  onTalkCard: (card: CardRecord) => void
   demoLoaded: boolean
   demoBusy: boolean
   onClearDemo: () => void
@@ -100,6 +104,10 @@ export function Sidebar(props: SidebarProps) {
             selected={props.selectedCards}
             onToggle={props.onToggleCard}
             onRefresh={props.onRefreshCards}
+            onCreate={props.onCreateCard}
+            onEdit={props.onEditCard}
+            onDelete={props.onDeleteCard}
+            onTalk={props.onTalkCard}
             demoLoaded={props.demoLoaded}
             demoBusy={props.demoBusy}
             onClearDemo={props.onClearDemo}

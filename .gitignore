@@ -50,3 +50,8 @@ styles/*
 # ===== 演示沙盒产物：随时可重新生成，不进版本库 =====
 /studio/.demo-manifest.json
 /studio/cards/示例·*.md
+
+# ===== 卡片的历史快照与回收站：和正文快照同性质，只留本地 =====
+# 编辑前的备份与删掉的卡都是私人内容，没有理由进代码库。
+/studio/cards/.history/
+/studio/cards/.trash/

@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { WORK_MODES, type CardInput, type CardRecord, type WorkMode } from '../api/client'
 import { ChatPanel } from './ChatPanel'
+
+/** 从卡片「和它聊聊」递进来的一次性开场白，id 变化即视为新的一次。 */
+export interface ChatSeed {
+  id: number
+  text: string
+}
 
 interface CopilotPanelProps {
   mode: WorkMode
@@ -15,6 +21,10 @@ interface CopilotPanelProps {
   instruction: string
   /** 卡片流里勾选的人物设定，会随生成一起提交 */
   selectedCards: CardRecord[]
+  /** 右栏当前看哪一页：从卡片「和它聊聊」要能从外面切过去 */
+  tab: 'candidate' | 'chat'
+  onTabChange: (tab: 'candidate' | 'chat') => void
+  chatSeed: ChatSeed | null
   onRemoveCard: (file: string) => void
   onCreateCard: (input: CardInput) => Promise<void>
   onInstructionChange: (value: string) => void
@@ -50,6 +60,9 @@ export function CopilotPanel({
   file,
   instruction,
   selectedCards,
+  tab,
+  onTabChange,
+  chatSeed,
   onRemoveCard,
   onCreateCard,
   onInstructionChange,
@@ -67,7 +80,6 @@ export function CopilotPanel({
   onAccept,
   onDiscard,
 }: CopilotPanelProps) {
-  const [tab, setTab] = useState<'candidate' | 'chat'>('candidate')
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const stickRef = useRef(true)
   const savedScrollRef = useRef(0)
@@ -111,7 +123,7 @@ export function CopilotPanel({
           role="tab"
           aria-selected={tab === 'candidate'}
           className={tab === 'candidate' ? 'side-tab active' : 'side-tab'}
-          onClick={() => setTab('candidate')}
+          onClick={() => onTabChange('candidate')}
         >
           候选区
         </button>
@@ -120,7 +132,7 @@ export function CopilotPanel({
           role="tab"
           aria-selected={tab === 'chat'}
           className={tab === 'chat' ? 'side-tab active' : 'side-tab'}
-          onClick={() => setTab('chat')}
+          onClick={() => onTabChange('chat')}
         >
           AI 探讨
         </button>
@@ -225,6 +237,8 @@ export function CopilotPanel({
           file={file}
           docText={docText}
           selectionText={selectionText}
+          cards={selectedCards}
+          seed={chatSeed}
           onCreateCard={onCreateCard}
         />
       </div>

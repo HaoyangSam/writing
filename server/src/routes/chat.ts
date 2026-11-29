@@ -12,6 +12,7 @@ import {
 } from '../services/chat'
 import { openSse } from '../services/sse'
 import { MAX_CONCURRENT, tryAcquireSlot } from '../services/limit'
+import { MAX_PROMPT_CARDS, parseCardPromptInput } from '../services/prompts'
 
 export const chatRouter = Router()
 
@@ -89,6 +90,18 @@ chatRouter.post('/', async (req, res) => {
 
   const file = typeof body.file === 'string' ? body.file.slice(0, MAX_FILE_LABEL) : ''
 
+  // 卡片同样由前端传内容，服务端不按文件名读盘：探讨链路保持零文件读取。
+  const cards = parseCardPromptInput(body.cards)
+  if (cards === null) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_CARDS',
+        message: `卡片最多 ${MAX_PROMPT_CARDS} 张，且每张都要有 name 与 summary`,
+      },
+    })
+    return
+  }
+
   try {
     assertConfigured()
   } catch (error) {
@@ -97,7 +110,7 @@ chatRouter.post('/', async (req, res) => {
     return
   }
 
-  const messages = buildChatMessages({ messages: parsed, contextKind, contextText, file })
+  const messages = buildChatMessages({ messages: parsed, contextKind, contextText, file, cards })
   const clipped = clipContext(contextText)
 
   // 探讨与生成共用同一池子：撞的都是同一个上游 Key，没必要分成两个上限。
@@ -124,6 +137,7 @@ chatRouter.post('/', async (req, res) => {
         truncated: clipped.truncated,
         sentChars: contextKind === 'none' ? 0 : clipped.text.length,
       },
+      cards: cards.length,
     })
 
     for await (const chunk of streamChat(messages, channel.signal)) {

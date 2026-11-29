@@ -152,6 +152,29 @@ export interface CardPromptInput {
 export const MAX_PROMPT_CARDS = 3
 const MAX_CARD_SUMMARY_IN_PROMPT = 300
 
+/**
+ * 前端传来的卡片：只收名称与一句话设定。
+ *
+ * 返回 null 表示结构不合法，由路由回 400——不做静默丢弃。
+ * "勾了但没生效"是最难查的一类 bug，宁可让请求当场失败。
+ */
+export function parseCardPromptInput(raw: unknown): CardPromptInput[] | null {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) return null
+  if (raw.length > MAX_PROMPT_CARDS) return null
+
+  const cards: CardPromptInput[] = []
+  for (const item of raw) {
+    const card = (item ?? {}) as Record<string, unknown>
+    const name = typeof card.name === 'string' ? card.name.trim() : ''
+    const summary = typeof card.summary === 'string' ? card.summary.trim() : ''
+    const role = typeof card.role === 'string' ? card.role.trim() : ''
+    if (!name || !summary) return null
+    cards.push({ name, role, summary })
+  }
+  return cards
+}
+
 function buildCardBlock(cards: CardPromptInput[] | undefined): string {
   if (!cards || cards.length === 0) return ''
 

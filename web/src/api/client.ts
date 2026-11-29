@@ -168,6 +168,8 @@ export interface ChatInput {
   contextKind: ChatContextKind
   contextText: string
   file: string
+  /** 左栏勾选的卡片：和生成注入的是同一批，内容由前端带上 */
+  cards?: Array<{ name: string; role: string; summary: string }>
 }
 
 export interface ChatContextMeta {
@@ -181,7 +183,7 @@ export interface ChatContextMeta {
 }
 
 export type ChatEvent =
-  | { type: 'meta'; context: ChatContextMeta }
+  | { type: 'meta'; context: ChatContextMeta; cards?: number }
   | { type: 'delta'; text: string }
   | { type: 'truncated' }
   | ({ type: 'usage' } & UsageInfo)
@@ -233,6 +235,32 @@ export function createCard(input: CardInput): Promise<{ ok: boolean; card: CardR
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify(input),
   })
+}
+
+/**
+ * 编辑卡片：expectedMtime 必填，和正文同一套乐观锁。
+ * 卡片在磁盘上是 `<file>`，name 只是显示用的皮囊——改名请另存一张。
+ */
+export function updateCard(
+  file: string,
+  input: CardInput & { expectedMtime: string; force?: boolean },
+): Promise<{ ok: boolean; card: CardRecord; snapshot: string | null }> {
+  return request<{ ok: boolean; card: CardRecord; snapshot: string | null }>(
+    `/api/cards/${encodeURIComponent(file)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/** 删除卡片＝移进 studio/cards/.trash/，返回移到了哪里。 */
+export function deleteCard(file: string): Promise<{ ok: boolean; trashedTo: string }> {
+  return request<{ ok: boolean; trashedTo: string }>(
+    `/api/cards/${encodeURIComponent(file)}`,
+    { method: 'DELETE' },
+  )
 }
 
 /** 演示沙盒：空书架时的入口，产物带「示例·」前缀，随时可清。 */

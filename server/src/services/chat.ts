@@ -1,4 +1,5 @@
 import type { ChatTurn } from './deepseek'
+import { MAX_PROMPT_CARDS, type CardPromptInput } from './prompts'
 
 export const MAX_CHAT_MESSAGES = 40
 export const MAX_MESSAGE_CHARS = 8000
@@ -91,6 +92,36 @@ export interface ChatPromptInput {
   contextKind: ChatContextKind
   contextText?: string
   file?: string
+  /** 左栏勾选的卡片：作者正在写的这一稿里的人物与设定 */
+  cards?: CardPromptInput[]
+}
+
+const MAX_CARD_SUMMARY_IN_CHAT = 300
+
+/**
+ * 探讨用的人物设定块。
+ *
+ * 和生成那边不一样：生成要防"设定污染"（没出场的人不许乱入），
+ * 探讨恰恰是在讨论这些设定，所以只要求"不许矛盾、不许替作者新增"。
+ *
+ * 位置：拼在最后一条用户消息的开头。探讨是多轮，每轮都重贴一遍会污染历史，
+ * 只贴在当前这一问上——离问题最近，指令最有效；而对话历史里早先的回答
+ * 本来就是基于同一批设定产生的，不需要重复。
+ */
+function buildChatCardBlock(cards: CardPromptInput[] | undefined): string {
+  if (!cards || cards.length === 0) return ''
+
+  const lines = cards.slice(0, MAX_PROMPT_CARDS).map((card) => {
+    const label = card.role?.trim() ? `（${card.role.trim()}）` : ''
+    return `- ${card.name}${label}：${card.summary.slice(0, MAX_CARD_SUMMARY_IN_CHAT)}`
+  })
+
+  return [
+    '【人物设定｜作者稿子里的硬事实】',
+    ...lines,
+    '',
+    '讨论时不得与以上设定矛盾，也不要替作者改动或新增设定；设定没写的，不要当成已经发生。',
+  ].join('\n')
 }
 
 export function buildChatMessages(input: ChatPromptInput): ChatTurn[] {
@@ -111,6 +142,15 @@ export function buildChatMessages(input: ChatPromptInput): ChatTurn[] {
     turns.push({ role: 'system', content: `【当前文件】${input.file}（作者这次没有附带正文）` })
   }
 
-  turns.push(...input.messages)
+  const cardBlock = buildChatCardBlock(input.cards)
+  const last = input.messages.length - 1
+  turns.push(
+    ...input.messages.map((turn, index) =>
+      cardBlock && index === last && turn.role === 'user'
+        ? { ...turn, content: `${cardBlock}\n\n${turn.content}` }
+        : turn,
+    ),
+  )
+
   return turns
 }

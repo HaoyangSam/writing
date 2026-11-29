@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as api from './api/client'
-import { CopilotPanel } from './components/CopilotPanel'
+import { CardForm, type CardDraft } from './components/CardForm'
+import { CopilotPanel, type ChatSeed } from './components/CopilotPanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
 import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
 import { Sidebar, type SidebarTab } from './components/Sidebar'
@@ -77,6 +78,14 @@ export default function App() {
   const [cardsError, setCardsError] = useState<string | null>(null)
   /** 勾选注入的卡片文件名。顺序即勾选顺序，用于右侧 chip 展示。 */
   const [pickedCards, setPickedCards] = useState<string[]>([])
+
+  /** 卡片编辑器：null = 关闭；'create' = 新建；CardRecord = 编辑那一张 */
+  const [cardEditor, setCardEditor] = useState<'create' | api.CardRecord | null>(null)
+  const [cardSaving, setCardSaving] = useState(false)
+  const [cardFormError, setCardFormError] = useState<string | null>(null)
+  /** 右栏看哪一页：卡片「和它聊聊」要能从左栏切过去 */
+  const [copilotTab, setCopilotTab] = useState<'candidate' | 'chat'>('candidate')
+  const [chatSeed, setChatSeed] = useState<ChatSeed | null>(null)
 
   /** 演示沙盒：只在空书架时给入口，产物随时可清 */
   const [demo, setDemo] = useState<api.DemoStatus | null>(null)
@@ -237,12 +246,13 @@ export default function App() {
         setFocusMode((prev) => !prev)
         return
       }
-      if (event.key === 'Escape' && focusMode) setFocusMode(false)
+      // 卡片编辑器开着时，Esc 归它自己处理：先关弹层，不能顺手把专注模式也退了
+      if (event.key === 'Escape' && focusMode && !cardEditor) setFocusMode(false)
     }
     // 用捕获阶段：CodeMirror 在主输入框上也监听 keydown，捕获能确保不被它的处理器吃掉
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [focusMode])
+  }, [focusMode, cardEditor])
 
   const invalidateGeneration = useCallback(() => {
     generationTokenRef.current += 1
@@ -466,6 +476,168 @@ export default function App() {
       setStatus(`已存入卡片：${input.name}`)
     },
     [refreshCards],
+  )
+
+  const openCreateCard = useCallback(() => {
+    setCardFormError(null)
+    setCardEditor('create')
+  }, [])
+
+  const openEditCard = useCallback((card: api.CardRecord) => {
+    setCardFormError(null)
+    setCardEditor(card)
+  }, [])
+
+  const closeCardEditor = useCallback(() => {
+    if (cardSaving) return
+    setCardEditor(null)
+    setCardFormError(null)
+  }, [cardSaving])
+
+  /**
+   * 卡片编辑与正文同一套乐观锁。
+   * 冲突时不静默覆盖：问一句，作者点头才用 force——这一条对正文和卡片刻度一致。
+   */
+  const updateCard = useCallback(async (draft: CardDraft, target: api.CardRecord) => {
+    const input = {
+      name: draft.name.trim(),
+      role: draft.role.trim(),
+      summary: draft.summary.trim(),
+      status: draft.status.trim(),
+      body: draft.body,
+    }
+    try {
+      return await api.updateCard(target.file, { ...input, expectedMtime: target.mtime })
+    } catch (error) {
+      if (error instanceof api.ApiError && error.code === 'CARD_CONFLICT') {
+        if (!window.confirm('这张卡片已在别处被修改，是否强行覆盖？')) return null
+        return await api.updateCard(target.file, {
+          ...input,
+          expectedMtime: target.mtime,
+          force: true,
+        })
+      }
+      throw error
+    }
+  }, [])
+
+  const submitCardForm = useCallback(
+    async (draft: CardDraft) => {
+      if (cardSaving) return
+      if (!draft.name.trim() || !draft.summary.trim()) {
+        setCardFormError('名称和一句话设定都要填')
+        return
+      }
+
+      setCardSaving(true)
+      setCardFormError(null)
+
+      try {
+        if (cardEditor && cardEditor !== 'create') {
+          const result = await updateCard(draft, cardEditor)
+          if (!result) return
+          setStatus(`已保存卡片：${result.card.name}`)
+        } else {
+          const result = await api.createCard({
+            name: draft.name.trim(),
+            role: draft.role.trim(),
+            summary: draft.summary.trim(),
+            status: draft.status.trim(),
+            body: draft.body,
+          })
+          setStatus(`已新建卡片：${result.card.name}`)
+        }
+        await refreshCards()
+        setCardEditor(null)
+      } catch (error) {
+        setCardFormError(error instanceof Error ? error.message : '保存卡片失败')
+      } finally {
+        setCardSaving(false)
+      }
+    },
+    [cardEditor, cardSaving, refreshCards, updateCard],
+  )
+
+  /** 另存为新卡：前端唯一的「改名」路径——文件名是实体 ID，不跟着显示名跑。 */
+  const duplicateCard = useCallback(
+    async (draft: CardDraft) => {
+      if (cardSaving) return
+      setCardSaving(true)
+      setCardFormError(null)
+      try {
+        const result = await api.createCard({
+          name: draft.name.trim(),
+          role: draft.role.trim(),
+          summary: draft.summary.trim(),
+          status: draft.status.trim(),
+          body: draft.body,
+        })
+        await refreshCards()
+        setCardEditor(null)
+        setStatus(`已另存为新卡：${result.card.name}`)
+      } catch (error) {
+        setCardFormError(
+          error instanceof Error ? `${error.message}（另存请先改个名字）` : '另存失败',
+        )
+      } finally {
+        setCardSaving(false)
+      }
+    },
+    [cardSaving, refreshCards],
+  )
+
+  /**
+   * 删卡＝移进回收站。
+   * 勾选状态必须在这里当场摘掉：等下一次 refreshCards 兜底太晚，
+   * 中间任何一次生成都会把一张已经不存在的卡当成"幽灵设定"注入。
+   */
+  const removeCard = useCallback(
+    async (card: api.CardRecord) => {
+      if (
+        !window.confirm(
+          `删除卡片「${card.name}」？\n会移进 studio/cards/.trash/，需要时可以手动找回。`,
+        )
+      ) {
+        return
+      }
+
+      try {
+        const result = await api.deleteCard(card.file)
+        setPickedCards((prev) => prev.filter((file) => file !== card.file))
+        setCardEditor((prev) =>
+          prev && prev !== 'create' && prev.file === card.file ? null : prev,
+        )
+        await refreshCards()
+        setStatus(`已移入回收站：${result.trashedTo}`)
+      } catch (error) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '删除卡片失败' })
+      }
+    },
+    [refreshCards],
+  )
+
+  /** 从卡片发起探讨：切页、带上这张卡、预填一句开场白——但不替作者发出去。 */
+  const talkAboutCard = useCallback(
+    (card: api.CardRecord) => {
+      if (!pickedCards.includes(card.file)) {
+        if (pickedCards.length >= api.MAX_PROMPT_CARDS) {
+          setBanner({
+            type: 'warn',
+            text: `一次最多带 ${api.MAX_PROMPT_CARDS} 张设定，这次没有替你勾选「${card.name}」`,
+          })
+        } else {
+          setPickedCards((prev) => [...prev, card.file])
+          setStatus(`已带上「${card.name}」：探讨与下一次生成都会用它`)
+        }
+      }
+
+      setCopilotTab('chat')
+      setChatSeed((prev) => ({
+        id: (prev?.id ?? 0) + 1,
+        text: `「${card.name}」这个人物的动机站得住吗？`,
+      }))
+    },
+    [pickedCards],
   )
 
   /**
@@ -978,6 +1150,10 @@ export default function App() {
           selectedCards={new Set(pickedCards)}
           onToggleCard={toggleCard}
           onRefreshCards={() => void refreshCards()}
+          onCreateCard={openCreateCard}
+          onEditCard={openEditCard}
+          onDeleteCard={(card) => void removeCard(card)}
+          onTalkCard={talkAboutCard}
           demoLoaded={Boolean(demo?.loaded)}
           demoBusy={demoBusy}
           onClearDemo={() => void clearDemoSandbox()}
@@ -1056,6 +1232,9 @@ export default function App() {
           file={activeFile}
           instruction={instruction}
           selectedCards={selectedCards}
+          tab={copilotTab}
+          onTabChange={setCopilotTab}
+          chatSeed={chatSeed}
           onRemoveCard={(file) => setPickedCards((prev) => prev.filter((item) => item !== file))}
           onCreateCard={createCard}
           onInstructionChange={setInstruction}
@@ -1101,6 +1280,18 @@ export default function App() {
           onRestore={() => void restoreHistory()}
         />
       )}
+
+      <CardForm
+        key={
+          cardEditor === null ? 'closed' : cardEditor === 'create' ? 'create' : cardEditor.file
+        }
+        target={cardEditor}
+        busy={cardSaving}
+        error={cardFormError}
+        onSubmit={(draft) => void submitCardForm(draft)}
+        onDuplicate={(draft) => void duplicateCard(draft)}
+        onClose={closeCardEditor}
+      />
     </div>
   )
 }

@@ -33,7 +33,8 @@ writing/
 │     ├─ services/sse.ts      # 心跳、断开检测、收尾，两条流共用
 │     ├─ services/prompts.ts  # 四种工作模式、各自的 Prompt 与人物设定注入
 │     ├─ services/cards.ts    # 卡片 front-matter 解析、序列化与排序
-│     ├─ routes/cards.ts      # 卡片读取与新建（用户点击触发，非 AI 写盘）
+│     ├─ routes/cards.ts      # 卡片读取/新建/编辑/软删（用户点击触发，非 AI 写盘）
+│     ├─ services/cardStore.ts # 卡片原子写、改前快照（5 份）、删除进回收站（50 个）
 │     ├─ services/demo.ts     # 演示沙盒：内容清单 + 哈希校验，只删没被改过的示例
 │     ├─ routes/demo.ts       # 演示状态 / 载入 / 清除
 │     ├─ services/limit.ts    # 全局并发闸门（2），满了 429，不排队
@@ -44,7 +45,7 @@ writing/
 │  └─ src/
 │     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、专注模式
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / HistoryPanel
+│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / CardStream / CardForm / HistoryPanel
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
@@ -80,9 +81,17 @@ writing/
 
 卡片展开是「小传版式」：身份标签、姓名、状态胶囊、一句话设定、正传。232px 放不下游戏角色面板，信息密度本身就是沉浸感。
 
+卡片的增删改查都在左栏卡片流里：`＋新建` 与展开后的 `编辑 / 和它聊聊 / 删除`。编辑器是**覆盖层**，不是内联——232px 装不下一份能写正传的表单；覆盖层用 `fixed` 定位，专注模式下同样可用，`Esc` 关闭。
+
+编辑走和正文同一套乐观锁：`PUT` 必填 `expectedMtime`，别人改过就 409，前端问一句才 `force` 覆盖。写盘前自动快照，每张卡留最近 **5** 份（`studio/cards/.history/<卡名>/`）；快照失败即中止写入——宁可这次改不成，也不能在没有退路时覆盖。
+
+删除是**软删**：移进 `studio/cards/.trash/`，保留最近 50 个，不物理删除。删成功后勾选状态当场摘掉，不会出现"卡已经没了、生成时还在注入幽灵设定"。改 `name` 只改显示名，**文件名不动**（文件名是实体 ID）；真要换文件名走「另存为新卡」。
+
 空书架时会提供**一键载入演示沙盒**：1 篇示例正文 + 2 张「示例·」卡片，载入后自动选中第一段并切到卡片流。示例只在 `workspace` 为空时提供，写入用 `wx` 逐个跳过同名文件，清除按内容哈希比对——你改过一个字的示例会被保留，不会被"清理"掉。
 
 探讨的上下文由前端从编辑器内存取，后端不读文件；超过 20000 字符时留头 70%、留尾 30%，并在 `meta` 帧里如实回报送了多少字。对话不落盘、不建会话表，关掉页面即消失。每条回答下的「存为卡片」是内联表单，打开时按规则预填（`【方向名】` → 设定，引号里的短名词 → 配角），不额外调模型。
+
+探讨也会带上**你勾选的卡片**（和生成注入的是同一批，同样只送一句话设定），拼在当次用户消息开头，历史轮次不重复贴。`meta` 帧回报卡片张数，界面显示"带 N 张人物设定"——设定有没有真送进去，看得见。卡片展开后的「和它聊聊」会切到探讨页、顺手勾上这张卡（已达 3 张会明说没勾），并预填一句开场白，但不替你发送。
 
 **专注模式**：顶栏按钮或 `Ctrl+\` 收起左右两栏，正文居中限宽 780px；`Esc` 退出。切换只改 CSS，编辑器不重建，撤销栈与未保存标记都不受影响。
 
@@ -322,7 +331,9 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
 | GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
 | GET | `/api/cards` | 卡片列表，按 主角→配角→设定→其他 分组排序 |
-| POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body? }`；同名返回 409 `CARD_EXISTS` |
+| POST | `/api/cards` | 新建卡片 `{ name, role, summary, status, body? }`；同名返回 409 `CARD_EXISTS`，总数上限 500 |
+| PUT | `/api/cards/:file` | 编辑卡片，body 同新建 + `expectedMtime`（必填）；mtime 不匹配 409 `CARD_CONFLICT` 并回 `currentMtime`，`force: true` 才覆盖；写前快照，响应含 `snapshot` |
+| DELETE | `/api/cards/:file` | 软删：移进 `studio/cards/.trash/`（保留 50 个），返回 `trashedTo`；文件不存在 404 `CARD_NOT_FOUND` |
 | GET | `/api/demo` | 演示沙盒状态 `{ workspaceEmpty, loaded }` |
 | POST | `/api/demo/load` | 空 `workspace` 时写入 1 篇示例正文 + 2 张「示例·」卡片；非空返回 409 `DEMO_NOT_EMPTY`，同名逐个跳过 |
 | POST | `/api/demo/clear` | 按内容哈希清除示例：没改过的删除，改过的保留并在 `kept` 里报出 |
@@ -333,7 +344,7 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
 | POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张） |
-| POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file }`；帧序 `meta → delta* → (truncated) → done` |
+| POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards? }`；`cards` 与生成注入同一批（最多 3 张），拼在最后一条用户消息开头；帧序 `meta → delta* → (truncated) → done`，`meta` 带卡片张数 |
 
 SSE 帧格式：
 
@@ -370,6 +381,16 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `SNAPSHOT_NOT_FOUND` | 404 | 指定的历史快照不存在 |
 | `SNAPSHOT_FAILED` | 500 | 覆盖前无法创建历史快照，本次写入已中止 |
 | `HISTORY_UNAVAILABLE` | 500 | 历史目录不可读 |
+| `CARD_EXISTS` | 409 | 新建卡片时同名已存在（文件名由名称派生） |
+| `CARD_NOT_FOUND` | 404 | 编辑或删除的卡片不存在 |
+| `CARD_CONFLICT` | 409 | 卡片的 `expectedMtime` 与磁盘不一致，回 `currentMtime`，确认后才允许 `force: true` |
+| `CARD_SNAPSHOT_FAILED` | 500 | 覆盖前无法创建卡片快照，本次写入已中止 |
+| `CARD_TRASH_FAILED` | 500 | 无法把卡片移进 `.trash/` |
+| `CARD_LOCKED` | 423 | 卡片文件被其他程序占用 |
+| `CARDS_FULL` | 413 | 卡片已达 500 张上限 |
+| `INVALID_CARD` | 400 | 卡片名称或一句话设定为空、超长 |
+| `CARD_TOO_LARGE` | 413 | 卡片正文超过 64KB |
+| `INVALID_CARDS` | 400 | 注入的卡片超过 3 张，或缺 `name` / `summary` |
 | `AUTH_FAILED` | SSE `error` | Key 无效 |
 | `INSUFFICIENT_BALANCE` | SSE `error` | 账户余额不足 |
 | `RATE_LIMITED` | SSE `error` | 触发限流 |
@@ -392,7 +413,8 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 
 - 正文只存在 `workspace/` 下的 `.md`，程序不维护数据库。
 - 版本历史在 `workspace/.history/`，每个文件最近 30 个快照；它被 Git 忽略，但复制 `workspace/` 时会一并带走。
-- 备份：复制整个 `workspace/` 目录即可；配置另存 `server/.env`。
+- 卡片的编辑快照在 `studio/cards/.history/<卡名>/`（每张 5 份），删掉的卡在 `studio/cards/.trash/`（最近 50 个）。两者同样被 Git 忽略；备份 `studio/` 即可带走，误删的卡直接从 `.trash/` 挪回去。
+- 备份：复制整个 `workspace/` 与 `studio/` 目录即可；配置另存 `server/.env`。
 - `node_modules/` 与 `web/dist/` 不需要备份，可由 `npm install` 和 `npm run build` 重建。
 
 ## 故障排查

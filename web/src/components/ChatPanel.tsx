@@ -6,6 +6,7 @@ import {
   CARD_ROLE_PRESETS,
   streamChat,
   type CardInput,
+  type CardRecord,
   type ChatContextKind,
   type ChatContextMeta,
   type ChatMessage,
@@ -18,6 +19,10 @@ interface ChatPanelProps {
   docText: string
   /** 编辑器当前选区，用于「附带选区」 */
   selectionText: string
+  /** 左栏勾选的卡片：和生成注入同一批，进讨论的提示词 */
+  cards: CardRecord[]
+  /** 从卡片「和它聊聊」递进来的一次性开场白 */
+  seed: { id: number; text: string } | null
   /** 存为卡片：由 App 调接口并刷新卡片流 */
   onCreateCard: (input: CardInput) => Promise<void>
 }
@@ -28,6 +33,8 @@ interface ChatItem extends ChatMessage {
   incomplete?: boolean
   /** 这条回答用到多少上下文 */
   context?: ChatContextMeta
+  /** 后端确认收到的卡片张数：让"设定到底有没有送进去"可见 */
+  cardCount?: number
 }
 
 /** 与后端 MAX_CONTEXT_CHARS 对齐，仅用于提前告知截断，不参与真实裁剪。 */
@@ -88,6 +95,8 @@ export function ChatPanel({
   file,
   docText,
   selectionText,
+  cards,
+  seed,
   onCreateCard,
 }: ChatPanelProps) {
   const [items, setItems] = useState<ChatItem[]>([])
@@ -102,6 +111,7 @@ export function ChatPanel({
   const [savedCards, setSavedCards] = useState<Record<number, string>>({})
 
   const listRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const stickRef = useRef(true)
   const abortRef = useRef<AbortController | null>(null)
   const bufferRef = useRef('')
@@ -117,6 +127,18 @@ export function ChatPanel({
       if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
     }
   }, [])
+
+  // 从卡片「和它聊聊」递进来的开场白：只预填，不自动发送——发出去的话得是作者自己的
+  useEffect(() => {
+    if (!seed) return
+    setDraft(seed.text)
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus()
+      const length = inputRef.current?.value.length ?? 0
+      inputRef.current?.setSelectionRange(length, length)
+    }, 40)
+    return () => window.clearTimeout(timer)
+  }, [seed])
 
   // 把累积的文本一次性写进最后一条回答，避免每个 delta 都过一遍 Markdown 解析
   const flush = useCallback(() => {
@@ -190,12 +212,21 @@ export function ChatPanel({
           contextKind: attach,
           contextText,
           file: file ?? '',
+          cards: cards.map((card) => ({
+            name: card.name,
+            role: card.role,
+            summary: card.summary,
+          })),
         },
         (event) => {
           if (event.type === 'meta') {
             const meta = event.context
             setItems((prev) =>
-              prev.map((item) => (item.id === pendingId ? { ...item, context: meta } : item)),
+              prev.map((item) =>
+                item.id === pendingId
+                  ? { ...item, context: meta, cardCount: event.cards ?? 0 }
+                  : item,
+              ),
             )
           } else if (event.type === 'delta') {
             bufferRef.current += event.text
@@ -336,6 +367,9 @@ export function ChatPanel({
                 {item.context.truncated ? `，超出上限只送了 ${item.context.sentChars} 字` : ''}
               </div>
             )}
+            {Boolean(item.cardCount) && (
+              <div className="chat-note">带 {item.cardCount} 张人物设定</div>
+            )}
 
             {item.role === 'assistant' &&
               item.content.trim().length > 0 &&
@@ -436,6 +470,18 @@ export function ChatPanel({
       {error && <div className="alert error">{error}</div>}
 
       <div className="chat-compose">
+        {cards.length > 0 && (
+          <div className="chat-cards">
+            <span className="chat-cards-label">带入设定</span>
+            {cards.map((card) => (
+              <span key={card.file} className="card-chip">
+                {card.name}
+              </span>
+            ))}
+            <span className="chat-cards-note">只带一句话设定，正文不进讨论</span>
+          </div>
+        )}
+
         <div className="chat-attach">
           <label className={selectionCount === 0 ? 'chip disabled' : 'chip'}>
             <input
@@ -462,6 +508,7 @@ export function ChatPanel({
         </div>
 
         <textarea
+          ref={inputRef}
           className="chat-input"
           rows={3}
           value={draft}
