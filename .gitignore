@@ -38,9 +38,12 @@ style/*
 !style/README.md
 !style/baseline.json
 
+# 重构前快照与本地备份
+backups/
+
 # 多套文风源文件同样含原文摘录，默认本地保存
-styles/*
-!styles/README.md
+style-profiles/*
+!style-profiles/README.md
 
 # ===== 私人数据：正文、草稿、测试稿一律不进版本库 =====
 # 仓库只放产品代码。正文、历史快照、测试稿由用户自行备份，
@@ -65,3 +68,21 @@ styles/*
 /studio/jobs/
 /studio/.inbox/
 /studio/reports/
+
+# ===== 会话：机器逐字稿与续玩状态，私人运行时数据，只留本地 =====
+# 目录由 ensureStudioDir() 启动时自动创建，不需要 .gitkeep。
+/studio/sessions/
+
+# ===== 剧本：运行时真相是 playbook.json =====
+# demo 剧本在首次启动由 ensureDemoPlaybook() 自动播种；用户自创的 story-* 与
+# .trash 都是私人内容。整个目录不进版本库，与 studio/cards/*.md 同性质。
+/studio/playbooks/
+
+# ===== 故事板 / 文风开关：应用运行时状态，缺失时自动回落到默认值 =====
+/studio/storyboard.json
+/studio/style.json
+
+# ===== 第三方 UI 套件参考源 =====
+# 运行时实际用的是 web/src/endfield.css 与 web/src/contours/*.svg（已拷贝入库），
+# vendor/ 只是可重新下载的参考素材，不进版本库以免仓库膨胀。
+/vendor/
