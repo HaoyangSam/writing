@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import { config, hasApiKey } from '../config'
-import { buildPromptMessages, type CardPromptInput, type WorkMode } from './prompts'
+import { buildExpandMessages, buildPromptMessages, type CardPromptInput } from './prompts'
 
 export class DeepseekError extends Error {
   readonly code: string
@@ -69,7 +69,6 @@ function normalizeError(error: unknown): DeepseekError {
 }
 
 export interface GenerateParams {
-  mode: WorkMode
   selection: string
   before?: string
   after?: string
@@ -285,6 +284,15 @@ export function streamChat(
   return streamCompletion(messages, signal, options)
 }
 
+/** 故事板「写一段」：和改写共用同一条流式链路，只是消息模板不同。 */
+export function streamExpand(
+  params: Parameters<typeof buildExpandMessages>[0],
+  signal?: AbortSignal,
+  options: ThinkingOptions = {},
+): AsyncGenerator<StreamChunk, void, unknown> {
+  return streamCompletion(buildExpandMessages(params), signal, options)
+}
+
 export interface CompletionUsage {
   promptTokens: number
   completionTokens: number
@@ -322,6 +330,8 @@ export async function completeOnce(
     maxTokens?: number
     temperature?: number
     signal?: AbortSignal
+    /** 要求上游返回单个 JSON 对象；剧本与主持人回合都靠它保证可解析 */
+    json?: boolean
   } & ThinkingOptions = {},
 ): Promise<CompletionResult> {
   const openai = getClient()
@@ -349,6 +359,8 @@ export async function completeOnce(
       ...(request.thinking ? {} : { temperature: options.temperature ?? 0.2 }),
       // max_tokens 同时管思考和回答，所以思考时必须把预留额度加上去
       max_tokens: answerBudget + (request.thinking ? config.deepseek.thinkingReserve : 0),
+      // 不要求 JSON 时不传这个字段，保持推演舱等旧调用方的请求体不变
+      ...(options.json ? { response_format: { type: 'json_object' } } : {}),
       ...request.extra,
     } as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
 

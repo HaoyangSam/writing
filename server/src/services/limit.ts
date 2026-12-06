@@ -47,6 +47,3 @@ export function tryAcquireBatchSlot(): (() => void) | null {
   }
 }
 
-export function activeSlots(): number {
-  return active
-}

@@ -212,6 +212,8 @@ export function sanitizeCardFile(name: string): string {
     .replace(/^\.+/, '')
     .slice(0, MAX_CARD_NAME)
     .trim()
+    // 截断后可能又落到点上：Windows 不接受以点或空格结尾的文件名
+    .replace(/[. ]+$/, '')
 
   if (!cleaned) cleaned = `card-${Date.now()}`
   // Windows 保留名，前面加个前缀就绕开了

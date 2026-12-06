@@ -2,6 +2,7 @@ import { Router, type Response } from 'express'
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { config } from '../config'
+import { IO_CONCURRENCY, mapLimit } from '../services/async'
 import {
   CARD_ROLE_PRESETS,
   MAX_CARD_BODY,
@@ -146,13 +147,12 @@ cardsRouter.get('/', async (_req, res, next) => {
       .map((entry) => entry.name)
       .slice(0, MAX_CARDS)
 
-    const cards: CardRecord[] = []
-    for (const name of names) {
+    const records = await mapLimit(names, IO_CONCURRENCY, async (name): Promise<CardRecord | null> => {
       const absolute = resolve(config.cardsDir, name)
       try {
         const info = await stat(absolute)
         if (info.size > MAX_CARD_FILE_BYTES) {
-          cards.push({
+          return {
             file: name,
             name: name.replace(/\.md$/i, ''),
             role: '',
@@ -162,16 +162,17 @@ cardsRouter.get('/', async (_req, res, next) => {
             body: '',
             bodyChars: 0,
             mtime: info.mtime.toISOString(),
-          })
-          continue
+          }
         }
         const raw = await readFile(absolute, 'utf8')
-        cards.push(toCardRecord(name, raw, info.mtime.toISOString()))
+        return toCardRecord(name, raw, info.mtime.toISOString())
       } catch {
         // 单个卡片读失败不影响整栏
+        return null
       }
-    }
+    })
 
+    const cards = records.filter((card): card is CardRecord => card !== null)
     cards.sort(compareCards)
     res.json({ cards, roles: CARD_ROLE_PRESETS })
   } catch (error) {

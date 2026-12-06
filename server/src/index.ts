@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { config, ensureStudioDir, ensureWorkspaceDir, hasApiKey } from './config'
 import { aiRouter } from './routes/ai'
+import { basicRouter } from './routes/basic'
 import { cardsRouter } from './routes/cards'
 import { chatRouter } from './routes/chat'
 import { demoRouter } from './routes/demo'
@@ -10,6 +11,9 @@ import { filesRouter } from './routes/files'
 import { inboxRouter } from './routes/inbox'
 import { jobsRouter } from './routes/jobs'
 import { outlineRouter } from './routes/outline'
+import { playbooksRouter } from './routes/playbooks'
+import { sessionsRouter } from './routes/sessions'
+import { storyboardRouter } from './routes/storyboard'
 import { styleRouter } from './routes/style'
 import { getStyleContext } from './services/style'
 import { kickRunner, recoverJobs } from './services/jobs'
@@ -45,12 +49,16 @@ app.get('/api/health', (_req, res) => {
   })
 })
 
+app.use('/api/basic', basicRouter)
 app.use('/api/files', filesRouter)
 app.use('/api/outline', outlineRouter)
 app.use('/api/cards', cardsRouter)
 app.use('/api/demo', demoRouter)
 app.use('/api/jobs', jobsRouter)
 app.use('/api/inbox', inboxRouter)
+app.use('/api/playbooks', playbooksRouter)
+app.use('/api/sessions', sessionsRouter)
+app.use('/api/storyboard', storyboardRouter)
 app.use('/api/ai/chat', chatRouter)
 app.use('/api/ai', aiRouter)
 app.use('/api/style', styleRouter)

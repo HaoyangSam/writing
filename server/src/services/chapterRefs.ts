@@ -121,14 +121,15 @@ function rewriteChapterRefs(
 }
 
 /**
- * 扫描所有卡片，把 oldName 换成 newName。
+ * 扫描所有卡片，把 chapters 里的 oldName 换成 newName（dropOld=true 时直接删掉）。
  *
- * 单张失败不抛错：正文已经改名成功，这时让整次操作回滚才是灾难。
+ * 单张失败不抛错：正文已经改名/删除成功，这时让整次操作回滚才是灾难。
  * 失败的卡片记进 skipped，界面提示作者自己去改——死链在卡片上也看得见。
  */
-export async function migrateChapterRefs(
+async function rewriteAllCards(
   oldName: string,
   newName: string,
+  dropOld: boolean,
 ): Promise<ChapterMigration> {
   const result: ChapterMigration = { updated: [], skipped: [] }
 
@@ -151,7 +152,7 @@ export async function migrateChapterRefs(
       const refs = parseChapterRefs(raw)
       if (!refs.includes(oldName)) continue
 
-      const next = rewriteChapterRefs(raw, oldName, newName, refs.includes(newName))
+      const next = rewriteChapterRefs(raw, oldName, newName, dropOld)
       if (next === null) continue
 
       // 写前再核一次 mtime：读取与写入之间卡片被人改过，就跳过，不覆盖别人的修改
@@ -172,4 +173,20 @@ export async function migrateChapterRefs(
   }
 
   return result
+}
+
+/** 正文改名后同步卡片里的章节引用。 */
+export function migrateChapterRefs(
+  oldName: string,
+  newName: string,
+): Promise<ChapterMigration> {
+  return rewriteAllCards(oldName, newName, false)
+}
+
+/**
+ * 正文删除后，把所有卡片上的这个章节引用摘掉。
+ * 只摘引用，不碰卡片其他字段；这样删一章不会留下「指向不存在文件」的死链。
+ */
+export function removeChapterRefs(oldName: string): Promise<ChapterMigration> {
+  return rewriteAllCards(oldName, '', true)
 }

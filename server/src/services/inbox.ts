@@ -1,7 +1,21 @@
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { basename, resolve } from 'node:path'
+import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { config } from '../config'
+import { IO_CONCURRENCY, mapLimit } from './async'
 import { splitFrontMatter } from './cards'
+
+export type InboxErrorCode = 'INVALID_NAME' | 'TOO_LARGE' | 'NOT_FOUND'
+
+/** 待审区的可预期失败：由路由按 code 映射状态码，不靠文案匹配。 */
+export class InboxError extends Error {
+  readonly code: InboxErrorCode
+
+  constructor(code: InboxErrorCode, message: string) {
+    super(message)
+    this.name = 'InboxError'
+    this.code = code
+  }
+}
 
 /**
  * 待审区：机器产物的唯一落脚点。
@@ -62,9 +76,12 @@ export function isValidInboxName(name: string): boolean {
 }
 
 function inboxPath(name: string): string {
-  if (!isValidInboxName(name)) throw new Error('待审文件名不合法')
+  if (!isValidInboxName(name)) throw new InboxError('INVALID_NAME', '待审文件名不合法')
   const absolute = resolve(config.inboxDir, name)
-  if (!absolute.startsWith(config.inboxDir)) throw new Error('待审文件名不合法')
+  const rel = relative(config.inboxDir, absolute)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new InboxError('INVALID_NAME', '待审文件名不合法')
+  }
   return absolute
 }
 
@@ -163,19 +180,20 @@ export async function listInbox(limit = 100): Promise<InboxItem[]> {
     .filter((entry) => entry.isFile() && isValidInboxName(entry.name))
     .map((entry) => entry.name)
 
-  const items: InboxItem[] = []
-  for (const name of names) {
+  const records = await mapLimit(names, IO_CONCURRENCY, async (name): Promise<InboxItem | null> => {
     const absolute = resolve(config.inboxDir, name)
     try {
       const info = await stat(absolute)
-      if (info.size > MAX_ITEM_BYTES) continue
+      if (info.size > MAX_ITEM_BYTES) return null
       const raw = await readFile(absolute, 'utf8')
-      items.push(toItem(name, raw, info.size, info.mtime.toISOString()))
+      return toItem(name, raw, info.size, info.mtime.toISOString())
     } catch {
       // 单个文件读失败不影响整栏
+      return null
     }
-  }
+  })
 
+  const items = records.filter((item): item is InboxItem => item !== null)
   items.sort((a, b) => (a.name < b.name ? 1 : -1))
   return items.slice(0, limit)
 }
@@ -183,8 +201,8 @@ export async function listInbox(limit = 100): Promise<InboxItem[]> {
 export async function readInbox(name: string): Promise<{ item: InboxItem; content: string }> {
   const absolute = inboxPath(name)
   const info = await stat(absolute)
-  if (!info.isFile()) throw new Error('待审文件不存在')
-  if (info.size > MAX_ITEM_BYTES) throw new Error('报告超过 256KB 上限，不予预览')
+  if (!info.isFile()) throw new InboxError('NOT_FOUND', '待审文件不存在')
+  if (info.size > MAX_ITEM_BYTES) throw new InboxError('TOO_LARGE', '报告超过 256KB 上限，不予预览')
   const raw = await readFile(absolute, 'utf8')
   const { body } = splitFrontMatter(raw)
   return { item: toItem(name, raw, info.size, info.mtime.toISOString()), content: body }
@@ -209,7 +227,7 @@ export async function archiveInbox(name: string): Promise<{ archivedTo: string }
       await rename(absolute, target)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') throw new Error('待审文件不存在')
+      if (code === 'ENOENT') throw new InboxError('NOT_FOUND', '待审文件不存在')
       if (code === 'EEXIST') continue
       throw error
     }

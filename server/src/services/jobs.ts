@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { config } from '../config'
+import { IO_CONCURRENCY, mapLimit } from './async'
 import { toCardRecord } from './cards'
 import { resolveCardPath } from './cardStore'
 import { runConsistencyCheck, extractSummary, toCheckCard, type CheckCard } from './deduction'
@@ -121,14 +122,13 @@ export async function listJobs(limit = 50): Promise<JobRecord[]> {
     throw error
   }
 
-  const jobs: JobRecord[] = []
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
-    const id = entry.name.slice(0, -5)
-    if (!JOB_ID_PATTERN.test(id)) continue
-    const job = await getJob(id)
-    if (job) jobs.push(job)
-  }
+  const ids = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    .map((entry) => entry.name.slice(0, -5))
+    .filter((id) => JOB_ID_PATTERN.test(id))
+
+  const records = await mapLimit(ids, IO_CONCURRENCY, (id) => getJob(id))
+  const jobs = records.filter((job): job is JobRecord => job !== null)
 
   jobs.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
   return jobs.slice(0, limit)
@@ -172,11 +172,13 @@ export async function createJob(input: {
 
 /** 只清终态任务，且永远保留最近的一批：日志可以稀，不能丢正在跑的证据。 */
 async function pruneJobs(): Promise<void> {
-  const jobs = await listJobs(MAX_JOBS_KEPT + 20)
+  // 必须读全量：只读最近 220 条会让更早的记录永远漏网，容量只增不减。
+  const jobs = await listJobs(Number.MAX_SAFE_INTEGER)
   if (jobs.length <= MAX_JOBS_KEPT) return
   const terminal = (status: JobStatus) =>
     status === 'done' || status === 'failed' || status === 'cancelled' || status === 'interrupted'
-  const removable = jobs.filter((job) => terminal(job.status)).slice(60)
+  // 保留最新 MAX_JOBS_KEPT 个终态，只删更老的；未完成任务不在候选里。
+  const removable = jobs.filter((job) => terminal(job.status)).slice(MAX_JOBS_KEPT)
   for (const job of removable) {
     try {
       await unlink(jobPath(job.id))
@@ -270,17 +272,17 @@ async function tick(): Promise<void> {
 }
 
 async function loadCards(files: string[]): Promise<CheckCard[]> {
-  const cards: CheckCard[] = []
-  for (const file of files) {
+  const records = await mapLimit(files, IO_CONCURRENCY, async (file): Promise<CheckCard | null> => {
     try {
       const absolute = resolveCardPath(file)
       const [raw, info] = await Promise.all([readFile(absolute, 'utf8'), stat(absolute)])
-      cards.push(toCheckCard(toCardRecord(file, raw, info.mtime.toISOString())))
+      return toCheckCard(toCardRecord(file, raw, info.mtime.toISOString()))
     } catch {
       // 卡片可能刚被删掉：跳过而不是让整个任务失败
+      return null
     }
-  }
-  return cards
+  })
+  return records.filter((card): card is CheckCard => card !== null)
 }
 
 async function execute(id: string, signal: AbortSignal): Promise<void> {

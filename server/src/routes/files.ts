@@ -1,10 +1,11 @@
 import { Router, type Response } from 'express'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, relative, resolve } from 'node:path'
+import { readFile, readdir, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { isAbsolute, relative, resolve } from 'node:path'
 import type { Stats } from 'node:fs'
 import { config } from '../config'
-import { migrateChapterRefs } from '../services/chapterRefs'
+import { IO_CONCURRENCY, mapLimit } from '../services/async'
+import { migrateChapterRefs, removeChapterRefs } from '../services/chapterRefs'
 import { isValidMdName } from '../services/fileNames'
 import {
   HistoryError,
@@ -29,6 +30,19 @@ interface FileMeta {
 /** 统一 mtime 序列化入口，读写响应都使用毫秒精度的 ISO 字符串。 */
 function mtimeIso(info: Stats): string {
   return info.mtime.toISOString()
+}
+
+/**
+ * 回收站前缀：时间到秒 + 6 位随机后缀。
+ * 同一秒删掉两个同名文件也不会互相覆盖，同时保留「什么时候删的」这条线索。
+ */
+function trashStamp(): string {
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const time = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours(),
+  )}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  return `${time}-${randomUUID().slice(0, 6)}`
 }
 
 /**
@@ -84,18 +98,22 @@ async function writeTextAtomic(absolute: string, content: string): Promise<void>
 filesRouter.get('/', async (_req, res, next) => {
   try {
     const entries = await readdir(config.workspaceDir, { withFileTypes: true })
-    const files: FileMeta[] = []
+    const names = entries
+      .filter((entry) => entry.isFile() && isValidMdName(entry.name))
+      .map((entry) => entry.name)
 
-    for (const entry of entries) {
-      if (!entry.isFile() || !isValidMdName(entry.name)) continue
+    // 每个文件一次 stat：并发取，避免几十章时串行等待把接口拖慢。
+    const metas = await mapLimit(names, IO_CONCURRENCY, async (name): Promise<FileMeta | null> => {
       try {
-        const info = await stat(resolve(config.workspaceDir, entry.name))
-        files.push({ name: entry.name, size: info.size, mtime: mtimeIso(info) })
+        const info = await stat(resolve(config.workspaceDir, name))
+        return { name, size: info.size, mtime: mtimeIso(info) }
       } catch {
         // 文件刚被删除或不可读，跳过即可
+        return null
       }
-    }
+    })
 
+    const files = metas.filter((item): item is FileMeta => item !== null)
     files.sort((a, b) => (a.mtime < b.mtime ? 1 : -1))
     res.json({ files })
   } catch (error) {
@@ -322,6 +340,80 @@ filesRouter.post('/:name/rename', async (req, res, next) => {
     previousName: name,
     unchanged: false,
     mtime,
+    history,
+    cards,
+  })
+})
+
+/**
+ * 删除正文：不做物理删除，移进 workspace/.trash/。
+ *
+ * 顺序是「先搬正文，再搬历史，最后摘卡片引用」：
+ * 正文搬走之后任何一步失败都不该把删除结果回滚——用户要的是这一章不在书架上了。
+ * 卡片里的章节引用必须一起摘掉，否则卡片流会留下指向不存在文件的死链。
+ */
+filesRouter.delete('/:name', async (req, res, next) => {
+  const name = req.params.name
+  const absolute = resolveSafePath(name)
+  if (!absolute) {
+    res.status(400).json({ error: { code: 'INVALID_NAME', message: '文件名不合法' } })
+    return
+  }
+
+  let before: Stats
+  try {
+    before = await stat(absolute)
+  } catch {
+    res.status(404).json({ error: { code: 'FILE_NOT_FOUND', message: '文件不存在，无法删除' } })
+    return
+  }
+  if (!before.isFile()) {
+    res.status(400).json({ error: { code: 'INVALID_NAME', message: '只能删除正文文件' } })
+    return
+  }
+
+  const stamp = trashStamp()
+  const trashDir = resolve(config.workspaceDir, '.trash')
+  const trashedTo = resolve(trashDir, `${stamp}-${name}`)
+
+  try {
+    await mkdir(trashDir, { recursive: true })
+    await rename(absolute, trashedTo)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      res.status(404).json({ error: { code: 'FILE_NOT_FOUND', message: '文件不存在，无法删除' } })
+      return
+    }
+    if (sendWriteError(res, error)) return
+    next(error)
+    return
+  }
+
+  // 历史目录跟着搬进回收站，删完仍然能找回旧稿
+  const historyDir = resolve(config.historyDir, name)
+  let history: 'moved' | 'absent' | 'failed' = 'absent'
+  try {
+    await stat(historyDir)
+    await rename(historyDir, resolve(trashDir, `${stamp}-${name}.history`))
+    history = 'moved'
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('[history] 删除后搬迁历史目录失败，已忽略：', error)
+      history = 'failed'
+    }
+  }
+
+  const cards = await removeChapterRefs(name).catch((error) => {
+    console.warn('[cards] 删除后摘除章节关联失败：', error)
+    return { updated: [], skipped: [{ file: '*', reason: 'migration-failed' }] }
+  })
+
+  res.json({
+    ok: true,
+    name,
+    trashedTo: relative(config.projectRoot, trashedTo).replace(/\\/g, '/'),
+    previousMtime: mtimeIso(before),
     history,
     cards,
   })

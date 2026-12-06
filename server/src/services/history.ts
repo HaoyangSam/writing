@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { copyFile, mkdir, readFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { config } from '../config'
+import { IO_CONCURRENCY, mapLimit } from './async'
 
 /**
  * 版本历史只保存正文的旧副本，不维护数据库。
@@ -144,23 +145,27 @@ async function collectSnapshots(name: string): Promise<StoredSnapshot[]> {
     throw normalizeFsError(error, 'HISTORY_UNAVAILABLE', '无法读取历史目录')
   }
 
-  const snapshots: StoredSnapshot[] = []
-  for (const entry of entries) {
-    if (!entry.isFile() || !isSnapshotFor(name, entry.name)) continue
+  const names = entries
+    .filter((entry) => entry.isFile() && isSnapshotFor(name, entry.name))
+    .map((entry) => entry.name)
+
+  const records = await mapLimit(names, IO_CONCURRENCY, async (snapshot): Promise<StoredSnapshot | null> => {
     try {
-      const info = await stat(resolve(dir, entry.name))
-      if (!info.isFile()) continue
-      snapshots.push({
-        snapshot: entry.name,
+      const info = await stat(resolve(dir, snapshot))
+      if (!info.isFile()) return null
+      return {
+        snapshot,
         size: info.size,
         mtime: info.mtime.toISOString(),
         mtimeMs: info.mtimeMs,
-      })
+      }
     } catch {
       // 文件刚被清理或不可读，跳过即可
+      return null
     }
-  }
+  })
 
+  const snapshots = records.filter((item): item is StoredSnapshot => item !== null)
   snapshots.sort((a, b) => b.mtimeMs - a.mtimeMs || b.snapshot.localeCompare(a.snapshot))
   return snapshots
 }
@@ -303,7 +308,8 @@ export async function relocateHistory(
 }
 
 /** 列出某个文件的历史快照，最新的在前。 */
-export async function listSnapshots(name: string): Promise<HistoryEntry[]> {  const snapshots = await collectSnapshots(name)
+export async function listSnapshots(name: string): Promise<HistoryEntry[]> {
+  const snapshots = await collectSnapshots(name)
   return snapshots.map(({ snapshot, size, mtime }) => ({ snapshot, size, mtime }))
 }
 

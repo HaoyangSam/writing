@@ -51,6 +51,12 @@ export const config = {
   inboxDir: resolve(projectRoot, 'studio', '.inbox'),
   /** 已读归档：报告移到这里留档，不删除——下次推演要能对照「上次为什么否了这条」。 */
   reportsDir: resolve(projectRoot, 'studio', 'reports'),
+  /** 剧本（playbook）：运行时真相是 playbook.json，playbook.md 只是人类可读导出。 */
+  playbooksDir: resolve(projectRoot, 'studio', 'playbooks'),
+  /** 故事板：人物来自卡片，关系与节点位置存在这里。 */
+  storyboardFile: resolve(projectRoot, 'studio', 'storyboard.json'),
+  /** 会话：机器产物，可以自动写入；续玩、回滚、逐字稿都靠这里。 */
+  sessionsDir: resolve(projectRoot, 'studio', 'sessions'),
   webDistDir: resolve(projectRoot, 'web', 'dist'),
   deepseek: {
     apiKey: process.env.DEEPSEEK_API_KEY?.trim() ?? '',
@@ -88,6 +94,10 @@ export const config = {
     examplesFile: resolve(projectRoot, 'style', 'examples.md'),
     // 人工强制覆盖说明，优先级高于自动提取结果。
     manualFile: resolve(workspaceDir, 'style.md'),
+    /** 多套文风：每个子目录是一套，内含 style.md 与 examples.md。 */
+    profilesDir: resolve(projectRoot, 'style-profiles'),
+    /** 当前激活的是哪一套；写 studio 而不是 style-profiles，避免把应用状态混进内容目录。 */
+    settingsFile: resolve(projectRoot, 'studio', 'style.json'),
     maxChars: readPositiveInt(process.env.STYLE_MAX_CHARS, 2500, 'STYLE_MAX_CHARS'),
   },
 }
@@ -104,7 +114,14 @@ export function ensureWorkspaceDir(): void {
 
 /** 卡片目录按需创建：老项目升级上来时 studio/ 可能还不存在。 */
 export function ensureStudioDir(): void {
-  for (const dir of [config.cardsDir, config.jobsDir, config.inboxDir, config.reportsDir]) {
+  for (const dir of [
+    config.cardsDir,
+    config.jobsDir,
+    config.inboxDir,
+    config.reportsDir,
+    config.playbooksDir,
+    config.sessionsDir,
+  ]) {
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true })
     }

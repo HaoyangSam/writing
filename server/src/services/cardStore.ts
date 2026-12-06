@@ -51,6 +51,9 @@ function assertCardName(file: string): void {
   if (file.startsWith('.')) throw invalid()
   if (file.includes('\0')) throw invalid()
   if (/[<>:"|?*]/.test(file)) throw invalid()
+  // Windows 会静默 trim 结尾的点与空格：stem 尾部带着它们时，读写会指向不同路径。
+  const stem = file.slice(0, -3)
+  if (/^ /.test(stem) || /[. ]$/.test(stem)) throw invalid()
 }
 
 export function resolveCardPath(file: string): string {

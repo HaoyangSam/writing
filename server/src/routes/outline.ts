@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { config } from '../config'
+import { IO_CONCURRENCY, mapLimit } from '../services/async'
 
 /**
  * 只读的大纲接口。
@@ -174,56 +175,60 @@ outlineRouter.get('/', async (_req, res, next) => {
       .map((entry) => entry.name)
       .slice(0, MAX_CHAPTERS)
 
-    const chapters: OutlineChapter[] = []
     const nextCache = new Map<string, ChapterCache>()
 
-    for (const name of names) {
-      const absolute = resolve(config.workspaceDir, name)
-      try {
-        const info = await stat(absolute)
-        const mtimeMs = Math.trunc(info.mtimeMs)
+    // 限流并发：几百章全并发读会把正文同时压进内存，串行又太慢。
+    const results = await mapLimit(
+      names,
+      IO_CONCURRENCY,
+      async (name): Promise<OutlineChapter | null> => {
+        const absolute = resolve(config.workspaceDir, name)
+        try {
+          const info = await stat(absolute)
+          const mtimeMs = Math.trunc(info.mtimeMs)
 
-        const cached = chapterCache.get(name)
-        if (cached && cached.mtimeMs === mtimeMs && cached.size === info.size) {
-          chapters.push(cached.chapter)
-          nextCache.set(name, cached)
-          continue
-        }
+          const cached = chapterCache.get(name)
+          if (cached && cached.mtimeMs === mtimeMs && cached.size === info.size) {
+            nextCache.set(name, cached)
+            return cached.chapter
+          }
 
-        // 超大文件不读正文，只占位，避免一个 50MB 的日志把接口拖死
-        if (info.size > MAX_READ_BYTES) {
+          // 超大文件不读正文，只占位，避免一个 50MB 的日志把接口拖死
+          if (info.size > MAX_READ_BYTES) {
+            const chapter: OutlineChapter = {
+              file: name,
+              title: basename(name, '.md'),
+              words: 0,
+              mtime: info.mtime.toISOString(),
+              order: leadingOrder(name),
+              headings: [],
+            }
+            nextCache.set(name, { mtimeMs, size: info.size, chapter })
+            return chapter
+          }
+
+          const text = await readFile(absolute, 'utf8')
+          const headings = extractHeadings(text)
+          const h1 = headings.find((item) => item.level === 1)
+
           const chapter: OutlineChapter = {
             file: name,
-            title: basename(name, '.md'),
-            words: 0,
+            title: h1?.text ?? basename(name, '.md'),
+            words: stripFrontMatter(text).replace(/\s/g, '').length,
             mtime: info.mtime.toISOString(),
             order: leadingOrder(name),
-            headings: [],
+            headings,
           }
-          chapters.push(chapter)
           nextCache.set(name, { mtimeMs, size: info.size, chapter })
-          continue
+          return chapter
+        } catch {
+          // 文件刚被删除或不可读，跳过，不影响整份大纲
+          return null
         }
+      },
+    )
 
-        const text = await readFile(absolute, 'utf8')
-        const headings = extractHeadings(text)
-        const h1 = headings.find((item) => item.level === 1)
-
-        const chapter: OutlineChapter = {
-          file: name,
-          title: h1?.text ?? basename(name, '.md'),
-          words: stripFrontMatter(text).replace(/\s/g, '').length,
-          mtime: info.mtime.toISOString(),
-          order: leadingOrder(name),
-          headings,
-        }
-        chapters.push(chapter)
-        nextCache.set(name, { mtimeMs, size: info.size, chapter })
-      } catch {
-        // 文件刚被删除或不可读，跳过，不影响整份大纲
-      }
-    }
-
+    const chapters = results.filter((chapter): chapter is OutlineChapter => chapter !== null)
     chapterCache.clear()
     for (const [key, value] of nextCache) chapterCache.set(key, value)
 
