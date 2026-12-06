@@ -1,5 +1,4 @@
 import type { CardRecord, FileMeta, InboxItem, JobRecord, OutlineChapter } from '../api/client'
-import { CardStream } from './CardStream'
 import { FileList } from './FileList'
 import { InboxPanel } from './InboxPanel'
 import { OutlineTree } from './OutlineTree'
@@ -17,6 +16,8 @@ interface SidebarProps {
   onCreate: () => void
   /** 正文改名：父级会顺带迁移所有卡片的章节关联 */
   onRenameFile: (from: string, to: string) => Promise<boolean>
+  /** 正文删除：父级负责确认、软删与清空当前编辑器 */
+  onDeleteFile: (name: string) => void
 
   outline: OutlineChapter[]
   outlineLoading: boolean
@@ -65,7 +66,6 @@ interface SidebarProps {
 const TABS: Array<{ id: SidebarTab; label: string; hint: string }> = [
   { id: 'files', label: '文件', hint: 'workspace/ 下的正文' },
   { id: 'outline', label: '大纲', hint: '按章节序号排的标题结构' },
-  { id: 'cards', label: '卡片流', hint: '人物与设定卡片' },
   { id: 'inbox', label: '待审', hint: '查冲突的报告：看过再决定改不改' },
 ]
 
@@ -114,6 +114,7 @@ export function Sidebar(props: SidebarProps) {
             onSelect={props.onSelect}
             onCreate={props.onCreate}
             onRename={props.onRenameFile}
+            onDelete={props.onDeleteFile}
           />
         </div>
 
@@ -130,29 +131,6 @@ export function Sidebar(props: SidebarProps) {
             cardCounts={props.cardCountByChapter}
             filteredChapter={props.filteredChapter}
             onFilterCards={props.onFilterCardsByChapter}
-          />
-        </div>
-
-        <div className="side-view" hidden={tab !== 'cards'}>
-          <CardStream
-            cards={props.cards}
-            loading={props.cardsLoading}
-            error={props.cardsError}
-            selected={props.selectedCards}
-            onToggle={props.onToggleCard}
-            onRefresh={props.onRefreshCards}
-            onCreate={props.onCreateCard}
-            onEdit={props.onEditCard}
-            onDelete={props.onDeleteCard}
-            onTalk={props.onTalkCard}
-            chapterTitles={props.chapterTitles}
-            activeFile={props.activeFile}
-            onToggleChapter={props.onToggleChapter}
-            filterChapter={props.filteredChapter}
-            onClearFilter={() => props.onFilterCardsByChapter(null)}
-            demoLoaded={props.demoLoaded}
-            demoBusy={props.demoBusy}
-            onClearDemo={props.onClearDemo}
           />
         </div>
 

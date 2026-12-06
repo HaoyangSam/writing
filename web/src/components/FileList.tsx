@@ -9,6 +9,8 @@ interface FileListProps {
   onCreate: () => void
   /** 改名是语义动作：父级负责调接口、迁移卡片关联；失败返回 false，这里保留输入框 */
   onRename: (from: string, to: string) => Promise<boolean>
+  /** 删除同样是语义动作：父级负责确认、软删与清空当前编辑器 */
+  onDelete: (name: string) => void
 }
 
 function formatSize(bytes: number): string {
@@ -26,7 +28,7 @@ function formatTime(iso: string): string {
   return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
-export function FileList({ files, activeFile, loading, onSelect, onCreate, onRename }: FileListProps) {
+export function FileList({ files, activeFile, loading, onSelect, onCreate, onRename, onDelete }: FileListProps) {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   /** 回车提交时 blur 会跟着触发，用这个标记把「提交」和「点别处放弃」分开 */
@@ -66,7 +68,7 @@ export function FileList({ files, activeFile, loading, onSelect, onCreate, onRen
   return (
     <div className="file-pane">
       <div className="subbar">
-        <span className="subbar-label">{files.length} 个文件</span>
+        <span className="subbar-label">{loading ? '读取中…' : `${files.length} 个文件`}</span>
         <button className="btn tiny" onClick={onCreate} disabled={loading}>
           新建
         </button>
@@ -116,6 +118,17 @@ export function FileList({ files, activeFile, loading, onSelect, onCreate, onRen
                   }}
                 >
                   ✎
+                </button>
+                <button
+                  className="file-delete"
+                  title="删除（移进 workspace/.trash/，卡片里的章节关联会一并摘掉）"
+                  disabled={loading}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onDelete(file.name)
+                  }}
+                >
+                  删
                 </button>
               </>
             )}

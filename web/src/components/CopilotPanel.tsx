@@ -1,9 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { WORK_MODES, type CardInput, type CardRecord, type WorkMode } from '../api/client'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { type CardInput, type CardRecord, type DetectedEntity, type StatusSuggestion } from '../api/client'
 import { diffText } from '../diff'
-import { isHintDone, shouldHintPickCards } from '../onboarding/hints'
-import { ChatPanel } from './ChatPanel'
 import { DiffView } from './DiffView'
+
+// 探讨区带着完整的 Markdown 渲染链（react-markdown + micromark），
+// 不打开它就不该为它付首屏体积。首次切过去后再常驻，聊到一半的话不会丢。
+const ChatPanel = lazy(() =>
+  import('./ChatPanel').then((module) => ({ default: module.ChatPanel })),
+)
+
+/**
+ * 生成候选的设定核对报告条：摘要常驻，明细点开看。
+ * 只展示，不改写、不阻塞接受——决定权在作者手里。
+ */
+function ConsistencyReport({ summary, text }: { summary: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  const hasConflict = !/未发现|没有发现|无冲突|未检出/.test(summary)
+  return (
+    <div className={`consistency-check${hasConflict ? ' conflict' : ' clean'}`}>
+      <button
+        type="button"
+        className="consistency-bar"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+      >
+        <span className="consistency-label">{hasConflict ? '设定核对：发现冲突' : '设定核对：通过'}</span>
+        <span className="consistency-summary-text">{summary}</span>
+        <span className="consistency-toggle">{open ? '收起' : '看明细'}</span>
+      </button>
+      {open && <pre className="consistency-detail">{text}</pre>}
+    </div>
+  )
+}
 
 /** 从卡片「和它聊聊」递进来的一次性开场白，id 变化即视为新的一次。 */
 export interface ChatSeed {
@@ -12,9 +40,6 @@ export interface ChatSeed {
 }
 
 interface CopilotPanelProps {
-  mode: WorkMode
-  /** 当前候选内容实际由哪个模式生成；为空表示还没有候选。 */
-  candidateMode: WorkMode | null
   hasSelection: boolean
   selectionLength: number
   /** 选区原文与当前章全文，只用于「AI 探讨」的上下文勾选 */
@@ -24,6 +49,8 @@ interface CopilotPanelProps {
   instruction: string
   /** 卡片流里勾选的人物设定，会随生成一起提交 */
   selectedCards: CardRecord[]
+  /** 自动带入（非手动勾选）的卡片文件：chip 上打「自动」标，移除时走会话排除 */
+  autoCardFiles?: Set<string>
   /** 右栏当前看哪一页：从卡片「和它聊聊」要能从外面切过去 */
   tab: 'candidate' | 'chat'
   onTabChange: (tab: 'candidate' | 'chat') => void
@@ -38,6 +65,23 @@ interface CopilotPanelProps {
   chapterOptions: Array<{ file: string; title: string }>
   onInstructionChange: (value: string) => void
   candidate: string
+  /** 生成候选的即时设定核对结果：idle 不渲染，checking/done 显示在候选区，不阻塞接受 */
+  candidateCheck:
+    | { status: 'idle' }
+    | { status: 'checking' }
+    | { status: 'done'; summary: string; text: string }
+  /** 生成候选里扫到的新人物/设定：detecting 显示进行中，done 有实体才列出来 */
+  candidateNewEntities:
+    | { status: 'idle' }
+    | { status: 'detecting' }
+    | { status: 'done'; entities: DetectedEntity[] }
+  onSaveDetectedEntity: (entity: DetectedEntity) => void
+  /** 生成候选触发的卡片状态更新建议：done 有建议才列出来 */
+  candidateStatusSuggest:
+    | { status: 'idle' }
+    | { status: 'checking' }
+    | { status: 'done'; updates: StatusSuggestion[] }
+  onApplyStatusSuggest: (suggestion: StatusSuggestion) => void
   onCandidateChange: (value: string) => void
   /**
    * 这次生成所替换的原文（选区）。有它才能算差异；为空表示没有可对比的底稿。
@@ -65,8 +109,6 @@ const STICK_THRESHOLD_PX = 36
  * 候选区是会被写进正文的东西；AI 探讨是只读的对话，两者不能混。
  */
 export function CopilotPanel({
-  mode,
-  candidateMode,
   hasSelection,
   selectionLength,
   selectionText,
@@ -74,6 +116,7 @@ export function CopilotPanel({
   file,
   instruction,
   selectedCards,
+  autoCardFiles,
   tab,
   onTabChange,
   chatSeed,
@@ -85,6 +128,11 @@ export function CopilotPanel({
   chapterOptions,
   onInstructionChange,
   candidate,
+  candidateCheck,
+  candidateNewEntities,
+  onSaveDetectedEntity,
+  candidateStatusSuggest,
+  onApplyStatusSuggest,
   onCandidateChange,
   diffBase,
   generating,
@@ -102,6 +150,12 @@ export function CopilotPanel({
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const stickRef = useRef(true)
   const savedScrollRef = useRef(0)
+  /** 打开过一次探讨区后就不再卸载：对话历史只存在组件内存里。 */
+  const [chatMounted, setChatMounted] = useState(tab === 'chat')
+
+  useEffect(() => {
+    if (tab === 'chat') setChatMounted(true)
+  }, [tab])
 
   const handleScroll = () => {
     const element = bodyRef.current
@@ -131,11 +185,15 @@ export function CopilotPanel({
     }
   }, [candidate])
 
-  const modeOption = WORK_MODES.find((item) => item.id === mode) ?? WORK_MODES[0]
-  const candidateModeOption = WORK_MODES.find((item) => item.id === candidateMode) ?? null
-
   /** 默认看差异：点生成就是为了看改了哪里，还要再点一下才亮是反直觉的 */
   const [view, setView] = useState<'diff' | 'edit'>('diff')
+
+  /** 生成后的附带报告（设定核对/新实体/状态建议）数量：默认收起，给候选正文让位置。 */
+  const auxCount =
+    (candidateCheck.status === 'done' ? 1 : 0) +
+    (candidateNewEntities.status === 'done' ? candidateNewEntities.entities.length : 0) +
+    (candidateStatusSuggest.status === 'done' ? candidateStatusSuggest.updates.length : 0)
+  const hasAux = auxCount > 0
 
   // 换了一份底稿（新的一次生成）就回到差异视图，沿用上一次的选择没有意义
   useEffect(() => {
@@ -191,97 +249,176 @@ export function CopilotPanel({
       {/* 两个视图都常驻：切到探讨再切回来，候选区的草稿与滚动位置都还在，
           探讨那边也不能因为换个 Tab 就把聊了一半的话题清空 */}
       <div className="copilot-body" hidden={tab !== 'candidate'}>
-        <div className="instr-box">
-        <textarea
-          className="instr-input"
-          rows={2}
-          value={instruction}
-          onChange={(event) => onInstructionChange(event.target.value)}
-          placeholder="指令（可选）：例如「改得更克制，保留原意」"
-          spellCheck={false}
-        />
-        <div className="mode-note">
-          {/* 只留当前模式名：长解释挂在顶栏 select 的 title 上，窄栏里一行说明就是噪音 */}
-          <span className="mode-note-label" title={modeOption.hint}>
-            {modeOption.label}
-          </span>
-          {candidate && candidateModeOption && candidateModeOption.id !== modeOption.id && (
-            <div className="mode-note-stale">
-              下方候选由「{candidateModeOption.label}」生成；直接接受不会按当前模式重跑。
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="candidate-actions">
-        {generating ? (
-          <button className="btn danger" onClick={onStop}>
-            停止生成
-          </button>
-        ) : (
-          <button
-            className="btn primary"
-            onClick={onGenerate}
-            disabled={!hasSelection || hasApiKey === false || busy}
-          >
-            生成
-          </button>
-        )}
-      </div>
-
-      {selectedCards.length > 0 && (
-        <div className="card-chips">
-          <span className="card-chips-label">交给 AI 的设定</span>
-          {selectedCards.map((card) => (
-            <span key={card.file} className="card-chip">
-              {card.name}
-              <button type="button" onClick={() => onRemoveCard(card.file)} title="不再交给 AI">
-                ×
-              </button>
+        {selectedCards.length > 0 && (
+          <div className="card-chips">
+            <span className="card-chips-label">
+              设定
+              {autoCardFiles && autoCardFiles.size > 0 ? ` · ${autoCardFiles.size} 张自动带入` : ''}
             </span>
-          ))}
-        </div>
-      )}
+            {selectedCards.map((card) => {
+              const auto = autoCardFiles?.has(card.file)
+              return (
+                <span key={card.file} className={`card-chip${auto ? ' auto' : ''}`}>
+                  {card.name}
+                  {auto && <em className="card-chip-tag">自动</em>}
+                  <button
+                    type="button"
+                    onClick={() => onRemoveCard(card.file)}
+                    title={auto ? '本次不再自动带入' : '不再交给 AI'}
+                  >
+                    ×
+                  </button>
+                </span>
+              )
+            })}
+          </div>
+        )}
 
-      {hasApiKey === false && (
-        <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
-      )}
-      {chapterHint && (
-        <div className="chapter-hint">
-          <span className="chapter-hint-text">
-            本章 {chapterHint.cards.length} 张卡：
-            {chapterHint.cards
-              .slice(0, 3)
-              .map((card) => card.name)
-              .join('、')}
-            {chapterHint.cards.length > 3 ? ` 等 ${chapterHint.cards.length} 张` : ''}
-          </span>
-          <button
-            className="chapter-hint-pick"
-            onClick={onPickChapterCards}
-            title="勾选这些设定，一起交给 AI"
-          >
-            全部勾上
-          </button>
-          <button
-            className="chapter-hint-close"
-            onClick={onDismissChapterHint}
-            title="这一章不需要它们，别再提示"
-            aria-label="忽略本章提示"
-          >
-            ×
-          </button>
-          {/* T1：只在"有卡但一张没勾"时教一次；勾过一次后这条线永久消失 */}
-          {shouldHintPickCards(true, selectedCards.length, isHintDone('pickCards')) && (
-            <div className="onboard-hint">这章写到的人，可以全部勾上</div>
+        <div className="instr-box">
+          <textarea
+            className="instr-input"
+            rows={2}
+            value={instruction}
+            onChange={(event) => onInstructionChange(event.target.value)}
+            placeholder="指令（可选）：例如「改得更克制，保留原意」"
+            spellCheck={false}
+          />
+          <div className="mode-note">
+            <span className="mode-note-label">模式</span>
+            <div className="mode-note-help">留空＝改写；写「扩写……」＝顺着选区接着写。</div>
+          </div>
+        </div>
+
+        <div className="candidate-actions">
+          {generating ? (
+            <button className="btn danger" onClick={onStop}>
+              停止生成
+            </button>
+          ) : (
+            <button
+              className="btn primary"
+              onClick={onGenerate}
+              disabled={!hasSelection || hasApiKey === false || busy}
+            >
+              生成
+            </button>
           )}
         </div>
-      )}
+
+        {!hasSelection && !generating && (
+          <div className="generate-hint">先在正文里选中一段文字，再点「生成」</div>
+        )}
+
+        {hasApiKey === false && (
+          <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
+        )}
+        {chapterHint && (
+          <div className="chapter-hint">
+            <span className="chapter-hint-text">
+              本章 {chapterHint.cards.length} 张卡：
+              {chapterHint.cards
+                .slice(0, 3)
+                .map((card) => card.name)
+                .join('、')}
+              {chapterHint.cards.length > 3 ? ` 等 ${chapterHint.cards.length} 张` : ''}
+            </span>
+            <button
+              className="chapter-hint-pick"
+              onClick={onPickChapterCards}
+              title="勾选这些设定，一起交给 AI"
+            >
+              全部勾上
+            </button>
+            <button
+              className="chapter-hint-close"
+              onClick={onDismissChapterHint}
+              title="这一章不需要它们，别再提示"
+              aria-label="忽略本章提示"
+            >
+              ×
+            </button>
+          </div>
+        )}
       {error && <div className="alert error">{error}</div>}
       {truncated && (
         <div className="alert error">
           生成中断：模型达到长度上限，候选内容可能不完整。可直接在下方补齐，再接受。
         </div>
+      )}
+
+      {candidateCheck.status === 'checking' && (
+        <div className="consistency-check checking">正在核对这段与设定是否冲突…</div>
+      )}
+      {candidateNewEntities.status === 'detecting' && (
+        <div className="new-entities checking">正在扫描这段里的新人物/设定…</div>
+      )}
+
+      {/* 生成后的附带报告默认收起：平时让候选正文占满，有需要再点开。 */}
+      {hasAux && (
+        <details className="candidate-aux">
+          <summary>
+            生成附带<span className="candidate-aux-count">{auxCount}</span>
+          </summary>
+          <div className="candidate-aux-body">
+            {candidateCheck.status === 'done' && (
+              <ConsistencyReport summary={candidateCheck.summary} text={candidateCheck.text} />
+            )}
+            {candidateNewEntities.status === 'done' && candidateNewEntities.entities.length > 0 && (
+              <div className="new-entities">
+                <div className="new-entities-head">
+                  这段出现了 {candidateNewEntities.entities.length} 个尚未建卡的人物/设定
+                </div>
+                <ul className="new-entities-list">
+                  {candidateNewEntities.entities.map((entity) => (
+                    <li key={entity.name} className="new-entity-item">
+                      <div className="new-entity-main">
+                        <span className="new-entity-name">{entity.name}</span>
+                        <span className="new-entity-role">{entity.role}</span>
+                      </div>
+                      <div className="new-entity-summary">{entity.summary}</div>
+                      <button
+                        type="button"
+                        className="btn ghost new-entity-save"
+                        onClick={() => onSaveDetectedEntity(entity)}
+                      >
+                        存为卡片
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {candidateStatusSuggest.status === 'done' && candidateStatusSuggest.updates.length > 0 && (
+              <div className="status-suggest">
+                <div className="status-suggest-head">
+                  检测到 {candidateStatusSuggest.updates.length} 张卡片的状态可能需要更新
+                </div>
+                <ul className="status-suggest-list">
+                  {candidateStatusSuggest.updates.map((update) => (
+                    <li key={update.cardName} className="status-suggest-item">
+                      <div className="status-suggest-main">
+                        <span className="status-suggest-name">{update.cardName}</span>
+                        <span className="status-suggest-change">
+                          {update.currentStatus.trim()
+                            ? `「${update.currentStatus}」→「${update.suggestedStatus}」`
+                            : `→「${update.suggestedStatus}」`}
+                        </span>
+                      </div>
+                      {update.reason && <div className="status-suggest-reason">{update.reason}</div>}
+                      <button
+                        type="button"
+                        className="btn ghost status-suggest-apply"
+                        onClick={() => onApplyStatusSuggest(update)}
+                      >
+                        更新
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </details>
       )}
 
       {diffBase !== null && (candidate.length > 0 || generating) && (
@@ -339,23 +476,32 @@ export function CopilotPanel({
         <button className="btn ghost" onClick={onDiscard} disabled={!candidate || generating}>
           丢弃
         </button>
-        <button className="btn primary" onClick={onAccept} disabled={!canAccept}>
+        <button
+          className="btn primary"
+          data-tour="accept-write"
+          onClick={onAccept}
+          disabled={!canAccept}
+        >
           接受并写入
         </button>
       </div>
       </div>
 
       <div className="copilot-body chat-body" hidden={tab !== 'chat'}>
-        <ChatPanel
-          hasApiKey={hasApiKey}
-          file={file}
-          docText={docText}
-          selectionText={selectionText}
-          cards={selectedCards}
-          seed={chatSeed}
-          onCreateCard={onCreateCard}
-          chapterOptions={chapterOptions}
-        />
+        {chatMounted && (
+          <Suspense fallback={<div className="chat-empty">正在准备探讨区…</div>}>
+            <ChatPanel
+              hasApiKey={hasApiKey}
+              file={file}
+              docText={docText}
+              selectionText={selectionText}
+              cards={selectedCards}
+              seed={chatSeed}
+              onCreateCard={onCreateCard}
+              chapterOptions={chapterOptions}
+            />
+          </Suspense>
+        )}
       </div>
     </aside>
   )

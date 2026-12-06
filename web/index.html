@@ -1,11 +1,28 @@
 <!doctype html>
-<html lang="zh-CN">
+<html
+  lang="zh-CN"
+  data-ef-accent="yellow"
+  data-ef-paper="neutral"
+  data-ef-cut="standard"
+  data-ef-ground="contours"
+  data-ef-density="standard"
+  data-ef-motion="calm"
+>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>写作工作台 V3</title>
+    <meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+    <title>写作工作室</title>
+    <script>
+      // 先应用主题再绘制，避免深浅切换时闪一下白屏
+      try {
+        var t = localStorage.getItem('writing.theme')
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
   </head>
-  <body>
+  <body class="ef ef-contours">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

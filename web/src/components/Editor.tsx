@@ -1,10 +1,28 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { Compartment, EditorState } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
-import { basicSetup } from 'codemirror'
+import {
+  EditorView,
+  crosshairCursor,
+  dropCursor,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+} from '@codemirror/view'
+import { minimalSetup } from 'codemirror'
+import {
+  HighlightStyle,
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  syntaxHighlighting,
+} from '@codemirror/language'
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { languages } from '@codemirror/language-data'
-import { oneDark } from '@codemirror/theme-one-dark'
+import { tags } from '@lezer/highlight'
 
 export interface SelectionInfo {
   from: number
@@ -13,14 +31,12 @@ export interface SelectionInfo {
 }
 
 export interface EditorHandle {
-  replaceRange: (from: number, to: number, insert: string) => string | null
   replaceRangeSilently: (from: number, to: number, insert: string) => string | null
   replaceAll: (content: string) => void
   /** 把第 line 行（1 基）滚到视口顶部并落光标，供大纲跳转使用。 */
   revealLine: (line: number) => void
   /** 程序化选中一段并滚到视野中央，供演示沙盒「少点一下」。 */
   selectRange: (from: number, to: number) => void
-  focus: () => void
 }
 
 interface EditorProps {
@@ -32,37 +48,54 @@ interface EditorProps {
   onSave: () => void
 }
 
+// 编辑器跟界面共用一套陈纸墨字：颜色全部走 CSS 变量，深浅主题切换时不用重建视图。
 const editorTheme = EditorView.theme(
   {
     '&': {
       height: '100%',
-      backgroundColor: '#1b1f26',
-      color: '#d7dce5',
-      fontSize: '15px',
+      backgroundColor: 'var(--ef-paper)',
+      color: 'var(--ef-ink)',
+      fontSize: '16px',
     },
     '.cm-content': {
       fontFamily: 'var(--font-editor)',
-      lineHeight: '1.8',
-      padding: '18px 0',
-      caretColor: '#6ea8fe',
+      lineHeight: '1.9',
+      padding: '22px 0',
+      caretColor: 'var(--ef-ink)',
     },
-    '.cm-line': { padding: '0 24px' },
+    '.cm-line': { padding: '0 28px' },
     '.cm-gutters': {
-      backgroundColor: '#1b1f26',
-      color: '#5c6472',
+      backgroundColor: 'var(--ef-paper)',
+      color: 'var(--ef-ink-2)',
       border: 'none',
-      borderRight: '1px solid #262c36',
+      borderRight: '1px solid var(--ef-rule)',
+      fontFamily: 'var(--ef-font-ui)',
+      fontStretch: '112%',
+      fontSize: '11px',
     },
-    '.cm-activeLineGutter': { backgroundColor: '#232833', color: '#9aa4b2' },
-    '.cm-activeLine': { backgroundColor: '#20252e' },
+    '.cm-activeLineGutter': { backgroundColor: 'var(--ef-chip)', color: 'var(--ef-ink)' },
+    '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--ef-chip) 55%, transparent)' },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-      backgroundColor: '#2f4a75 !important',
+      backgroundColor: 'color-mix(in srgb, var(--ef-signal) 55%, transparent) !important',
+      color: 'var(--ef-ink) !important',
     },
-    '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#6ea8fe' },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--ef-ink)' },
     '.cm-scroller': { overflow: 'auto' },
   },
-  { dark: true },
+  { dark: false },
 )
+
+// 不用彩虹配色：标题粗、强调粗、引用与代码退成次要色，正文保持墨色。
+const editorHighlight = HighlightStyle.define([
+  { tag: tags.heading1, color: 'var(--ef-ink)', fontWeight: '800' },
+  { tag: [tags.heading2, tags.heading3, tags.heading4], color: 'var(--ef-ink)', fontWeight: '700' },
+  { tag: tags.strong, color: 'var(--ef-ink)', fontWeight: '800' },
+  { tag: tags.emphasis, color: 'var(--ef-ink)', fontStyle: 'italic' },
+  { tag: tags.link, color: 'var(--ef-ink)', textDecoration: 'underline' },
+  { tag: [tags.url, tags.quote, tags.monospace], color: 'var(--ef-ink-2)' },
+  { tag: [tags.meta, tags.comment], color: 'var(--ef-ink-2)' },
+  { tag: tags.strikethrough, color: 'var(--ef-ink-2)', textDecoration: 'line-through' },
+])
 
 function editableExtension(editable: boolean) {
   return [EditorState.readOnly.of(!editable), EditorView.editable.of(editable)]
@@ -93,9 +126,23 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     EditorState.create({
       doc,
       extensions: [
-        basicSetup,
-        markdown({ base: markdownLanguage, codeLanguages: languages }),
-        oneDark,
+        // 写作编辑器不需要代码补全、自动补括号与 lint：它们占体积，也占视线。
+        // 其余基础能力保留，用 minimalSetup 打底后按需补回。
+        minimalSetup,
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightSpecialChars(),
+        foldGutter(),
+        dropCursor(),
+        EditorState.allowMultipleSelections.of(true),
+        indentOnInput(),
+        bracketMatching(),
+        rectangularSelection(),
+        crosshairCursor(),
+        highlightActiveLine(),
+        highlightSelectionMatches(),
+        markdown({ base: markdownLanguage }),
+        syntaxHighlighting(editorHighlight),
         editorTheme,
         EditorView.lineWrapping,
         editableCompartment.of(editableExtension(editable)),
@@ -112,6 +159,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           }
         }),
         keymap.of([
+          ...searchKeymap,
+          ...foldKeymap,
           {
             key: 'Mod-s',
             preventDefault: true,
@@ -164,18 +213,6 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   useImperativeHandle(
     ref,
     () => ({
-      replaceRange(from, to, insert) {
-        const view = viewRef.current
-        if (!view) return null
-        const length = view.state.doc.length
-        const safeFrom = Math.max(0, Math.min(from, length))
-        const safeTo = Math.max(safeFrom, Math.min(to, length))
-        view.dispatch({
-          changes: { from: safeFrom, to: safeTo, insert },
-          selection: { anchor: safeFrom + insert.length },
-        })
-        return view.state.doc.toString()
-      },
       replaceRangeSilently(from, to, insert) {
         const view = viewRef.current
         if (!view) return null
@@ -208,9 +245,6 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
         } finally {
           applyingRef.current = false
         }
-      },
-      focus() {
-        viewRef.current?.focus()
       },
       selectRange(from, to) {
         const view = viewRef.current

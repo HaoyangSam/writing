@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import {
   ApiError,
+  extractCardFields,
   streamChat,
   type CardInput,
   type CardRecord,
@@ -9,7 +10,8 @@ import {
   type ChatContextMeta,
   type ChatMessage,
 } from '../api/client'
-import { captureNotice, draftFromFragment, draftFromReply } from '../cardCapture'
+import { captureNotice, draftFromFragment, draftFromReply, isMethodCapture } from '../cardCapture'
+import { readStorage, writeStorage } from '../lib/storage'
 import { isHintDone, markHintDone, shouldHintChatCapture } from '../onboarding/hints'
 import { CardForm, type CardDraft } from './CardForm'
 
@@ -88,22 +90,12 @@ export function ChatPanel({
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [attach, setAttach] = useState<ChatContextKind>('none')
-  const [thinking, setThinking] = useState(() => {
-    try {
-      return typeof localStorage !== 'undefined' && localStorage.getItem(THINKING_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
+  const [thinking, setThinking] = useState(() => readStorage(THINKING_KEY) === '1')
 
   const toggleThinking = () => {
     setThinking((prev) => {
       const next = !prev
-      try {
-        localStorage.setItem(THINKING_KEY, next ? '1' : '0')
-      } catch {
-        // 存不下就只影响这一次会话，不该因此打断输入
-      }
+      writeStorage(THINKING_KEY, next ? '1' : '0')
       return next
     })
   }
@@ -115,6 +107,8 @@ export function ChatPanel({
   const [captureError, setCaptureError] = useState<string | null>(null)
   /** 每次打开表单换一个 key：CardForm 靠重挂载灌初值，不靠 effect 回写 */
   const [captureSeq, setCaptureSeq] = useState(0)
+  /** AI 正在拆解这段文字的卡片字段：拆完才开表单，避免边敲边被回写冲掉 */
+  const [captureExtracting, setCaptureExtracting] = useState(false)
   const [savedCards, setSavedCards] = useState<Record<number, string>>({})
 
   const listRef = useRef<HTMLDivElement>(null)
@@ -315,12 +309,55 @@ export function ChatPanel({
     return ''
   }
 
-  const openCapture = (messageId: number, raw: string, source: 'fragment' | 'reply') => {
-    const draft =
-      source === 'fragment' ? draftFromFragment(raw, lastUserText()) : draftFromReply(raw, lastUserText())
+  const openCapture = async (messageId: number, raw: string, source: 'fragment' | 'reply') => {
+    if (captureExtracting) return
+    const userText = lastUserText()
+    const ruleDraft =
+      source === 'fragment' ? draftFromFragment(raw, userText) : draftFromReply(raw, userText)
+    // 方法论判断和规则层共用一套：AI 给了 summary 也不让它进——它会跟着每一次生成跑
+    const method = isMethodCapture(raw)
+    const baseNotice = captureNotice(source, ruleDraft, raw)
     setCaptureError(null)
+
+    // 没配 Key 就别让用户干等：直接用规则预填，行为和改之前完全一致
+    if (hasApiKey === false) {
+      setCaptureSeq((prev) => prev + 1)
+      setCapture({ messageId, draft: ruleDraft, notice: baseNotice })
+      return
+    }
+
+    setCaptureExtracting(true)
+    let draft = ruleDraft
+    let notice = baseNotice
+    let failed = false
+    try {
+      const res = await extractCardFields({ raw, source, lastUserText: userText })
+      const s = res.card
+      // 规则保底，AI 覆盖非空字段；方法论时 summary 仍留空
+      draft = {
+        ...ruleDraft,
+        name: s.name.trim() || ruleDraft.name,
+        role: ['主角', '配角', '设定'].includes(s.role.trim()) ? s.role.trim() : ruleDraft.role,
+        summary: method ? '' : s.summary.trim() || ruleDraft.summary,
+        status: s.status.trim() || ruleDraft.status,
+        // AI 给了档案就用 AI 的，否则保留规则留档的原文
+        body: s.body.trim() || ruleDraft.body,
+      }
+      notice = '字段由 AI 从这段文字拆解，请核对后保存；「一句话设定」会跟着每一次生成跑。'
+    } catch {
+      // 任意失败（无 Key、并发满、模型抽风）都静默回退规则结果，不让存卡这条链路断
+      failed = true
+    } finally {
+      if (!aliveRef.current) return
+      setCaptureExtracting(false)
+    }
+    if (failed) {
+      notice = baseNotice
+        ? `${baseNotice}（AI 拆解不可用，已用规则预填）`
+        : 'AI 拆解不可用，已用规则预填，请核对。'
+    }
     setCaptureSeq((prev) => prev + 1)
-    setCapture({ messageId, draft, notice: captureNotice(source, draft, raw) })
+    setCapture({ messageId, draft, notice })
   }
 
   const closeCapture = () => {
@@ -548,10 +585,11 @@ export function ChatPanel({
                   <button
                     type="button"
                     className="chat-capture-btn"
-                    onClick={() => openCapture(item.id, item.content, 'reply')}
-                    title="把这条回答整体存进卡片（方法论会进正传留档，一句话设定请你来写）"
+                    onClick={() => void openCapture(item.id, item.content, 'reply')}
+                    disabled={captureExtracting}
+                    title="把这条回答整体存进卡片（AI 先拆字段，方法论会进正传留档）"
                   >
-                    整段存卡
+                    {captureExtracting ? '拆解中…' : '整段存卡'}
                   </button>
                 </div>
               )}
@@ -563,6 +601,9 @@ export function ChatPanel({
         <div className="alert warn">后端未检测到 API Key，请在 server/.env 填写后重启。</div>
       )}
       {error && <div className="alert error">{error}</div>}
+      {captureExtracting && (
+        <div className="alert info capture-extracting">AI 正在拆解卡片字段…</div>
+      )}
 
       <div className="chat-compose">
         {cards.length > 0 && (
@@ -573,7 +614,6 @@ export function ChatPanel({
                 {card.name}
               </span>
             ))}
-            <span className="chat-cards-note">只带一句话设定，正文不进讨论</span>
           </div>
         )}
 
@@ -662,13 +702,14 @@ export function ChatPanel({
           // 按下时别让浏览器把选区收掉，否则点完才发现选中已经没了
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
-            openCapture(fragment.messageId, fragment.text, 'fragment')
+            if (captureExtracting) return
+            void openCapture(fragment.messageId, fragment.text, 'fragment')
             setFragment(null)
             window.getSelection()?.removeAllRanges()
           }}
-          title="只把选中的这一句存成卡片"
+          title="只把选中的这一句存成卡片（AI 先拆字段）"
         >
-          存为卡片
+          {captureExtracting ? '拆解中…' : '存为卡片'}
           <span>{fragment.text.length} 字</span>
         </button>
       )}
@@ -683,6 +724,7 @@ export function ChatPanel({
         target={capture ? 'create' : null}
         seed={capture?.draft ?? null}
         notice={capture?.notice ?? null}
+        defaultChapter={file}
         chapterOptions={chapterOptions}
         busy={captureSaving}
         error={captureError}

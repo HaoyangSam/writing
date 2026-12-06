@@ -95,6 +95,20 @@ const METHOD_LABEL_PATTERN = /(?:写法|示例|关键|做法|要点|说明|原�
 const METHOD_LABEL_HEAD = /^(?:写法|示例|关键|做法|要点|说明|原因|例子|原则|技巧|判断)[：:]/
 
 /**
+ * 只去掉会干扰行首判断的 Markdown 包裹，**保留列表编号**。
+ *
+ * `stripMarkdown` 会把「1. 先写动作」洗成「先写动作」，于是「三条编号步骤」
+ * 在方法论判断里全部消失。判断用这份文本，落字段仍用 `stripMarkdown`。
+ */
+function methodText(input: string): string {
+  return input
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\s*```[^\n]*$/gm, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+}
+
+/**
  * 像不像方法论。
  *
  * 划词时最常见的是**单条方法论**（一个【】里套三个标签），只数括号会漏，
@@ -117,6 +131,14 @@ export function looksLikeMethod(text: string): boolean {
     ordinals >= 2 ||
     named >= 2
   )
+}
+
+/**
+ * 与 draftFromFragment / draftFromReply 同一套方法论判断：
+ * AI 抽取层据此决定 summary 是否留空——它会跟着每一次生成跑，方法论不能进去。
+ */
+export function isMethodCapture(raw: string): boolean {
+  return looksLikeMethod(methodText(raw))
 }
 
 function nameFromLabel(flat: string): string | null {
@@ -171,9 +193,10 @@ export function draftFromFragment(fragment: string, lastUserText = ''): CardDraf
   const flat = cleaned.replace(/\s*\n+\s*/g, ' ').trim()
   if (!flat) return baseDraft()
 
-  const method = looksLikeMethod(flat)
+  const method = looksLikeMethod(methodText(fragment))
   const summary = method ? '' : flat.length <= SUMMARY_LIMIT ? flat : firstSentence(flat)
-  const body = cleaned.length > SUMMARY_LIMIT || method ? cleaned : ''
+  // 正传是「全文留档」，保留原始 Markdown 的编号与段落；洗过的 cleaned 只用来判断和取首句。
+  const body = cleaned.length > SUMMARY_LIMIT || method ? fragment.trim() : ''
 
   // 方法论的小标题（【口癖】、【一、…】）和里面的台词都不是名字，只从用户原话里找主体
   const label = method ? null : nameFromLabel(flat)
@@ -193,7 +216,7 @@ export function draftFromReply(reply: string, lastUserText = ''): CardDraft {
   const flat = cleaned.replace(/\s*\n+\s*/g, ' ').trim()
   if (!flat) return baseDraft()
 
-  const method = looksLikeMethod(flat)
+  const method = looksLikeMethod(methodText(reply))
   const summary = method ? '' : firstSentence(flat, 200)
   const name = method ? '' : nameFromBracket(flat) ?? nameFromQuote(flat) ?? nameFromUser(lastUserText) ?? ''
 
@@ -202,7 +225,8 @@ export function draftFromReply(reply: string, lastUserText = ''): CardDraft {
     name,
     role: name ? '配角' : '设定',
     summary,
-    body: cleaned,
+    // 整条回答同样原样留档，方便以后回看结构与编号。
+    body: reply.trim(),
   }
 }
 
@@ -212,7 +236,9 @@ export function captureNotice(
   draft: CardDraft,
   raw: string,
 ): string | null {
-  const method = looksLikeMethod(raw)
+  // 必须和 draftFromFragment / draftFromReply 用同一套判断文本，
+  // 否则原始 Markdown 的编号列表会让「提示说是方法论」和「summary 却被填上」互相打架。
+  const method = looksLikeMethod(methodText(raw))
 
   if (method) {
     return source === 'reply'

@@ -56,9 +56,6 @@ export interface OutlineChapter {
   headings: OutlineHeading[]
 }
 
-/** 与后端 services/prompts.ts 的 WORK_MODES 保持 id 一致；label/hint 属于界面文案，只存在于前端。 */
-export type WorkMode = 'literary' | 'polish' | 'outline' | 'academic'
-
 /** 卡片：人物与设定的最小单元，存在 studio/cards/*.md 的 front-matter 里。 */
 export interface CardRecord {
   file: string
@@ -91,41 +88,6 @@ export function displayRole(role: string): string {
   return (CARD_ROLE_PRESETS as readonly string[]).includes(role) ? role : CARD_ROLE_FALLBACK
 }
 
-export interface WorkModeOption {
-  id: WorkMode
-  label: string
-  hint: string
-}
-
-export const WORK_MODES: readonly WorkModeOption[] = [
-  {
-    id: 'literary',
-    label: '文学重构',
-    hint: '套用四维重构法则与个人文风，按目标视角重写。',
-  },
-  {
-    id: 'polish',
-    label: '通用润色',
-    hint: '只修语病与冗余，不改语气、不换文风。',
-  },
-  {
-    id: 'outline',
-    label: '提纲续写',
-    hint: '把提纲或半成品扩写成连贯正文，沿用上文设定。',
-  },
-  {
-    id: 'academic',
-    label: '学术改写',
-    hint: '改为客观书面语，数字与引用原样保留。',
-  },
-]
-
-export const DEFAULT_WORK_MODE: WorkMode = 'literary'
-
-export function isWorkMode(value: unknown): value is WorkMode {
-  return typeof value === 'string' && WORK_MODES.some((item) => item.id === value)
-}
-
 export interface HealthInfo {
   ok: boolean
   model: string
@@ -135,14 +97,53 @@ export interface HealthInfo {
   hasApiKey: boolean
 }
 
+/** 文风列表：默认文风 + style-profiles 下的每个可用目录。 */
+export interface StyleProfileInfo {
+  id: string
+  chars: number
+  hasSummary: boolean
+  hasExamples: boolean
+  active: boolean
+}
+
+export interface StyleCatalog {
+  active: string
+  budget: number
+  default: {
+    chars: number
+    source: 'manual' | 'auto' | 'manual+auto' | null
+    files: string[]
+  }
+  profiles: StyleProfileInfo[]
+}
+
+export function fetchStyleProfiles(): Promise<StyleCatalog> {
+  return request<StyleCatalog>('/api/style/profiles')
+}
+
+/** 切换文风：只改 studio/style.json，下一次生成立即生效。 */
+export function setActiveStyle(id: string): Promise<{ ok: boolean } & StyleCatalog> {
+  return request<{ ok: boolean } & StyleCatalog>('/api/style/active', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ id }),
+  })
+}
+
 export interface GenerateInput {
-  mode: WorkMode
   selection: string
   before: string
   after: string
   instruction: string
   file: string
   /** 勾选的卡片，前端把内容带上，后端不按 id 读文件 */
+  cards?: Array<{ name: string; role: string; summary: string }>
+}
+
+/** 故事板「写一段」：不替换选区，产物只回到前端的可编辑文本框。 */
+export interface ExpandInput {
+  instruction: string
+  context?: string
   cards?: Array<{ name: string; role: string; summary: string }>
 }
 
@@ -351,6 +352,17 @@ export interface RenameResult {
   cards: { updated: string[]; skipped: Array<{ file: string; reason: string }> }
 }
 
+/** 删除正文：后端移到 workspace/.trash/，并摘掉卡片上的章节引用。 */
+export interface FileDeleteResult {
+  ok: boolean
+  name: string
+  /** 相对项目根目录的回收站路径，用于状态栏提示 */
+  trashedTo: string
+  previousMtime: string
+  history: 'moved' | 'absent' | 'failed'
+  cards: { updated: string[]; skipped: Array<{ file: string; reason: string }> }
+}
+
 /** 改名是语义动作：后端会顺带搬历史、迁移所有卡片的章节引用。 */
 export function renameFile(
   name: string,
@@ -362,6 +374,13 @@ export function renameFile(
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({ newName, expectedMtime, force }),
+  })
+}
+
+/** 删除正文：软删到回收站，可手动找回。 */
+export function deleteFile(name: string): Promise<FileDeleteResult> {
+  return request<FileDeleteResult>(`/api/files/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
   })
 }
 
@@ -451,6 +470,23 @@ export async function streamGenerate(
   signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/api/ai/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+    signal,
+  })
+
+  if (!response.ok) throw await toApiError(response)
+  await readSse(response, (payload) => onEvent(payload as StreamEvent))
+}
+
+/** 故事板「写一段」：把人物、关系与讨论扩成剧情草稿。 */
+export async function streamExpand(
+  input: ExpandInput,
+  onEvent: (event: StreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/ai/expand`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify(input),
@@ -553,4 +589,483 @@ export function archiveInbox(name: string): Promise<{ ok: boolean; archivedTo: s
     `/api/inbox/${encodeURIComponent(name)}/archive`,
     { method: 'POST' },
   )
+}
+
+/* ------------------------------------------------------------------ *
+ * 开局与故事桌：剧本（playbook）是创作产物，只有人点「接受」才落盘；
+ * 会话（session）是机器产物，可以自动写入 studio/sessions/。
+ * ------------------------------------------------------------------ */
+
+export interface PlaybookCast {
+  id: string
+  name: string
+  role: string
+  /** 玩家可见的介绍 */
+  public: string
+  /** 只有主持人知道，预览里默认折叠 */
+  secret: string
+  goals: string[]
+  inventory: string[]
+}
+
+export interface PlaybookScene {
+  id: string
+  title: string
+  location: string
+  summary: string
+  readAloud: string
+  leadsTo: string[]
+}
+
+export interface PlaybookClue {
+  id: string
+  title: string
+  detail: string
+  sceneId: string
+}
+
+export interface PlaybookEnding {
+  id: string
+  title: string
+  summary: string
+}
+
+export interface Playbook {
+  id: string
+  title: string
+  subtitle: string
+  genre: string
+  tone: string
+  players: number
+  durationMinutes: number
+  logline: string
+  world: string
+  rules: string[]
+  /** 基础版开场可点的行动；可能为空 */
+  openingChoices: string[]
+  cast: PlaybookCast[]
+  scenes: PlaybookScene[]
+  clues: PlaybookClue[]
+  endings: PlaybookEnding[]
+  director: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PlaybookSummary {
+  id: string
+  title: string
+  subtitle: string
+  genre: string
+  tone: string
+  players: number
+  durationMinutes: number
+  castCount: number
+  sceneCount: number
+  clueCount: number
+  endingCount: number
+  updatedAt: string
+}
+
+export interface PlaybookDraftInput {
+  genre: string
+  tone: string
+  players: number
+  durationMinutes: number
+  wantRole: string
+  taboo: string
+}
+
+export interface SessionState {
+  turn: number
+  sceneId: string
+  location: string
+  knownClues: string[]
+  relationships: Record<string, number>
+  flags: Record<string, string | number | boolean>
+  inventory: string[]
+  ended: boolean
+  endingId: string
+}
+
+export interface SessionPlayer {
+  castId: string
+  name: string
+  role: string
+  public: string
+  secret: string
+  goals: string[]
+}
+
+export interface SessionMemory {
+  summary: string
+  throughTurn: number
+  updatedAt: string
+}
+
+export interface SessionRecord {
+  id: string
+  playbookId: string
+  playbookTitle: string
+  player: SessionPlayer
+  initial: { player: SessionPlayer; state: SessionState }
+  state: SessionState
+  /** 长局的滚动摘要；老会话可能没有 */
+  memory?: SessionMemory
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SessionDialogue {
+  speaker: string
+  text: string
+}
+
+export interface SessionEvent {
+  turn: number
+  at: string
+  action: string
+  narration: string
+  dialogue: SessionDialogue[]
+  suggestedActions: string[]
+  stateBefore: SessionState
+  stateAfter: SessionState
+  /** 这一回合触发了不泄底自检并自动重写过 */
+  guard?: { retried: boolean; blockedHits: number }
+}
+
+export interface SessionSummary {
+  id: string
+  playbookId: string
+  playbookTitle: string
+  playerName: string
+  playerRole: string
+  turn: number
+  ended: boolean
+  playbookExists: boolean
+  updatedAt: string
+}
+
+export function listPlaybooks(): Promise<{ playbooks: PlaybookSummary[] }> {
+  return request<{ playbooks: PlaybookSummary[] }>('/api/playbooks')
+}
+
+export function fetchPlaybook(id: string): Promise<{ ok: boolean; playbook: Playbook }> {
+  return request<{ ok: boolean; playbook: Playbook }>(
+    `/api/playbooks/${encodeURIComponent(id)}`,
+  )
+}
+
+/** 生成草稿：只进内存预览，不写 studio/playbooks/。 */
+export function draftPlaybook(
+  input: PlaybookDraftInput,
+): Promise<{ ok: boolean; draft: Playbook; usage: UsageInfo }> {
+  return request<{ ok: boolean; draft: Playbook; usage: UsageInfo }>('/api/playbooks/draft', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+  })
+}
+
+/** 用户点「接受」后才调用；服务端会分配 id 并写 playbook.json / playbook.md。 */
+export function savePlaybook(draft: Playbook): Promise<{ ok: boolean; playbook: Playbook }> {
+  return request<{ ok: boolean; playbook: Playbook }>('/api/playbooks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ playbook: draft }),
+  })
+}
+
+export function deletePlaybook(id: string): Promise<{ ok: boolean; trashedTo: string }> {
+  return request<{ ok: boolean; trashedTo: string }>(
+    `/api/playbooks/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** 编辑已保存剧本：id 不变，旧版本进 .history/，正在玩的会话不会被改断。 */
+export function updatePlaybook(
+  id: string,
+  playbook: Playbook,
+): Promise<{ ok: boolean; playbook: Playbook; snapshot: string }> {
+  return request<{ ok: boolean; playbook: Playbook; snapshot: string }>(
+    `/api/playbooks/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ playbook }),
+    },
+  )
+}
+
+export function listSessions(): Promise<{ sessions: SessionSummary[] }> {
+  return request<{ sessions: SessionSummary[] }>('/api/sessions')
+}
+
+export function createSession(
+  playbookId: string,
+  castId: string,
+  playerName?: string,
+): Promise<{ ok: boolean; session: SessionRecord; playbook: Playbook; events: SessionEvent[] }> {
+  return request<{ ok: boolean; session: SessionRecord; playbook: Playbook; events: SessionEvent[] }>(
+    '/api/sessions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ playbookId, castId, playerName }),
+    },
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * 基础版：内置故事与一键开局。不暴露剧本、卡片等概念。
+ * ------------------------------------------------------------------ */
+
+export interface BasicDemoCast {
+  id: string
+  name: string
+  role: string
+  public: string
+}
+
+export interface BasicDemo {
+  id: string
+  cover: 'harbor' | 'post'
+  hook: string
+  title: string
+  subtitle: string
+  genre: string
+  tone: string
+  durationMinutes: number
+  players: number
+  logline: string
+  cast: BasicDemoCast[]
+}
+
+export function listBasicDemos(): Promise<{ demos: BasicDemo[] }> {
+  return request<{ demos: BasicDemo[] }>('/api/basic/demos')
+}
+
+export function startBasicDemo(
+  demoId: string,
+  castId?: string,
+  playerName?: string,
+): Promise<{ ok: boolean; session: SessionRecord; playbook: Playbook; events: SessionEvent[] }> {
+  return request<{ ok: boolean; session: SessionRecord; playbook: Playbook; events: SessionEvent[] }>(
+    `/api/basic/demos/${encodeURIComponent(demoId)}/start`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ castId, playerName }),
+    },
+  )
+}
+
+export function readSession(id: string): Promise<{
+  ok: boolean
+  session: SessionRecord
+  playbook: Playbook
+  events: SessionEvent[]
+}> {
+  return request<{
+    ok: boolean
+    session: SessionRecord
+    playbook: Playbook
+    events: SessionEvent[]
+  }>(`/api/sessions/${encodeURIComponent(id)}`)
+}
+
+export function actOnSession(
+  id: string,
+  action: string,
+): Promise<{ ok: boolean; session: SessionRecord; playbook: Playbook; event: SessionEvent }> {
+  return request<{ ok: boolean; session: SessionRecord; playbook: Playbook; event: SessionEvent }>(
+    `/api/sessions/${encodeURIComponent(id)}/act`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ action }),
+    },
+  )
+}
+
+export function rollbackSession(id: string): Promise<{
+  ok: boolean
+  session: SessionRecord
+  playbook: Playbook
+  removedTurn: number
+}> {
+  return request<{
+    ok: boolean
+    session: SessionRecord
+    playbook: Playbook
+    removedTurn: number
+  }>(`/api/sessions/${encodeURIComponent(id)}/rollback`, { method: 'POST' })
+}
+
+export function fetchSessionTranscript(id: string): Promise<{ ok: boolean; content: string }> {
+  return request<{ ok: boolean; content: string }>(
+    `/api/sessions/${encodeURIComponent(id)}/transcript`,
+  )
+}
+
+/** 删除一局记录：软删到 studio/sessions/.trash/，剧本与卡片不受影响。 */
+export function deleteSession(id: string): Promise<{ ok: boolean; trashedTo: string }> {
+  return request<{ ok: boolean; trashedTo: string }>(
+    `/api/sessions/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** 从本局逐字稿提炼出来的设定卡草稿：还没入库，需要玩家勾选后逐张保存。 */
+export interface ExtractedCardDraft {
+  name: string
+  role: string
+  summary: string
+  body: string
+}
+
+/** 提取设定卡：只返回草稿，不写 studio/cards/；入库仍走 createCard。 */
+export function extractSessionCards(
+  id: string,
+): Promise<{ ok: boolean; cards: ExtractedCardDraft[]; usage: UsageInfo }> {
+  return request<{ ok: boolean; cards: ExtractedCardDraft[]; usage: UsageInfo }>(
+    `/api/sessions/${encodeURIComponent(id)}/extract`,
+    { method: 'POST' },
+  )
+}
+
+/** 探讨区片段/回复 → 单张卡片字段建议：只给建议，不写库；入库仍走 createCard。 */
+export interface ExtractedCardFields {
+  name: string
+  role: string
+  summary: string
+  status: string
+  body: string
+}
+
+export function extractCardFields(input: {
+  raw: string
+  source: 'fragment' | 'reply'
+  lastUserText?: string
+}): Promise<{ ok: boolean; card: ExtractedCardFields; usage: UsageInfo }> {
+  return request<{ ok: boolean; card: ExtractedCardFields; usage: UsageInfo }>(
+    '/api/ai/extract-card',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/** 生成候选的即时设定核对：只返回报告，不写任何文件；失败由调用方静默跳过。 */
+export interface CandidateCheckResult {
+  ok: boolean
+  text: string
+  summary: string
+  usage: UsageInfo
+}
+
+export function checkCandidate(input: {
+  content: string
+  file?: string
+  cards: Array<{ name: string; role: string; summary: string }>
+}): Promise<CandidateCheckResult> {
+  return request<CandidateCheckResult>('/api/ai/check-candidate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(input),
+  })
+}
+
+/** 生成候选的新实体检测：只返回建议，不写卡；失败由调用方静默跳过。 */
+export interface DetectedEntity {
+  name: string
+  role: string
+  summary: string
+}
+
+export function detectNewEntities(input: {
+  content: string
+  existingNames: string[]
+}): Promise<{ ok: boolean; entities: DetectedEntity[]; usage: UsageInfo }> {
+  return request<{ ok: boolean; entities: DetectedEntity[]; usage: UsageInfo }>(
+    '/api/ai/detect-new-entities',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/** 生成候选的状态更新建议：只返回建议，不写卡；失败由调用方静默跳过。 */
+export interface StatusSuggestion {
+  cardName: string
+  currentStatus: string
+  suggestedStatus: string
+  reason: string
+}
+
+export function suggestStatusUpdates(input: {
+  content: string
+  cards: Array<{ name: string; role: string; summary: string; status: string }>
+}): Promise<{ ok: boolean; updates: StatusSuggestion[]; usage: UsageInfo }> {
+  return request<{ ok: boolean; updates: StatusSuggestion[]; usage: UsageInfo }>(
+    '/api/ai/suggest-status',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/* ------------------------------------------------------------------ *
+ * 故事板：人物来自卡片，关系与位置存在 studio/storyboard.json。
+ * 图上的修改只有点「保存」才落盘。
+ * ------------------------------------------------------------------ */
+
+export interface StoryboardNode {
+  /** 归一化坐标 0–1 */
+  x: number
+  y: number
+}
+
+export interface StoryboardEdge {
+  id: string
+  /** 卡片文件名 */
+  from: string
+  to: string
+  label: string
+  intensity: number
+  note: string
+}
+
+export interface StoryboardData {
+  version: 1
+  updatedAt: string
+  nodes: Record<string, StoryboardNode>
+  edges: StoryboardEdge[]
+}
+
+export interface StoryboardResponse extends StoryboardData {
+  /** 关系里指向已删除卡片的文件名；保存时这些关系会被丢弃 */
+  missing: string[]
+  warning: string | null
+}
+
+export function fetchStoryboard(): Promise<StoryboardResponse> {
+  return request<StoryboardResponse>('/api/storyboard')
+}
+
+export function saveStoryboard(
+  data: Pick<StoryboardData, 'nodes' | 'edges'>,
+): Promise<{ ok: boolean; data: StoryboardData; dropped: number }> {
+  return request<{ ok: boolean; data: StoryboardData; dropped: number }>('/api/storyboard', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(data),
+  })
 }

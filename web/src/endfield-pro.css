@@ -1,0 +1,1225 @@
+/* ==========================================================================
+   专业版：终末地风味视觉层
+   --------------------------------------------------------------------------
+   只覆盖颜色、字、形状与状态，不改布局尺寸。
+   规则：纸 + 墨 + 一种黄；黄只做填充，表示当前 / 可点 / 要留意；
+        可点的块切一个角，其余直角；细线分区；圆角 0、投影 0、渐变 0。
+   ========================================================================== */
+
+/* ---------- 1. 把旧变量映射到 endfield token ---------- */
+
+:root,
+.app {
+  --bg: var(--ef-paper);
+  --panel: var(--ef-panel);
+  --panel-2: var(--ef-paper);
+  --panel-3: var(--ef-chip);
+  --border: var(--ef-rule);
+  --border-strong: var(--ef-ink-2);
+  --text: var(--ef-ink);
+  --text-dim: var(--ef-ink-2);
+  --text-faint: var(--ef-ink-2);
+  --accent: var(--ef-ink);
+  --accent-2: var(--ef-ink);
+  --accent-soft: var(--ef-chip);
+  --danger: var(--ef-danger);
+  --warn: var(--ef-ink);
+  --glow: none;
+  --font-ui: var(--ef-font-ui);
+  --font-editor: var(--ef-font-text);
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* ---------- 2. 全局：直角、无投影、无渐变、无毛玻璃 ---------- */
+
+body {
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 14px;
+}
+
+.app,
+.app *,
+.app *::before,
+.app *::after {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-image: none !important;
+}
+
+::selection {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ef-rule);
+  border: 3px solid var(--ef-paper);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ef-ink-2);
+}
+
+.app :is(button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.app :is(h1, h2, h3, h4) {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+  letter-spacing: -0.005em;
+}
+
+/* 所有表单控件统一成纸面输入框 */
+.app :is(input, textarea, select) {
+  background-color: var(--ef-panel);
+  color: var(--ef-ink);
+  border: 1px solid var(--ef-rule);
+  font-family: var(--ef-font-ui);
+  font-size: 13px;
+  outline: none;
+}
+
+.app :is(input, textarea, select):focus {
+  border-color: var(--ef-ink);
+}
+
+.app ::placeholder {
+  color: var(--ef-ink-2);
+  opacity: 1;
+}
+
+/* ---------- 3. 顶栏 ---------- */
+
+.topbar {
+  background: var(--ef-paper);
+  border-bottom: 1px solid var(--ef-rule);
+  border-image: none;
+  height: 48px;
+  flex-basis: 48px;
+}
+
+.brand {
+  color: var(--ef-ink);
+  -webkit-text-fill-color: var(--ef-ink);
+  background: none;
+  font-family: var(--ef-font-ui);
+  font-stretch: 125%;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 14px;
+}
+
+.brand-ver {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  background: var(--ef-chip);
+  color: var(--ef-ink-2);
+  -webkit-text-fill-color: var(--ef-ink-2);
+  font-size: 10px;
+  font-stretch: 112%;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  vertical-align: 2px;
+}
+
+.topbar-file {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 12px;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+}
+
+.dirty-dot {
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink-2);
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+/* 工作区切换：当前项实心墨块，不是黄底——分段选择是唯一例外 */
+.view-switch {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  gap: 2px;
+}
+
+.view-tab {
+  background: transparent;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 13px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+.view-tab:hover {
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+}
+
+.view-tab.active,
+.view-tab.active:hover {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  box-shadow: none;
+}
+
+/* 文风选择 */
+.style-picker-label {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-stretch: 112%;
+  font-weight: 600;
+}
+
+.style-select {
+  background-color: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+  height: 28px;
+  font-size: 12px;
+  padding: 0 6px;
+}
+
+/* ---------- 4. 按钮 ---------- */
+
+.btn {
+  --fill: var(--ef-chip);
+  height: 30px;
+  padding: 0 calc(13px + var(--ef-cut)) 0 12px;
+  background-color: var(--fill);
+  border: 0;
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+  transition: background-color 0.1s var(--ef-ease), color 0.1s var(--ef-ease);
+}
+
+.btn:hover:not(:disabled) {
+  --fill: var(--ef-signal);
+  background-color: var(--ef-signal);
+  border-color: transparent;
+  color: var(--ef-on-signal);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+}
+
+.btn.primary {
+  --fill: var(--ef-ink);
+  background-color: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.btn.ghost {
+  --fill: transparent;
+  background-color: transparent;
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink-2);
+}
+
+.btn.ghost:hover:not(:disabled) {
+  border-color: var(--ef-ink);
+  background-color: var(--ef-chip);
+  color: var(--ef-ink);
+}
+
+.btn.ghost.active {
+  background-color: var(--ef-signal);
+  border-color: transparent;
+  color: var(--ef-on-signal);
+}
+
+.btn.danger {
+  background-color: transparent;
+  border: 1px solid var(--ef-danger);
+  color: var(--ef-danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background-color: var(--ef-danger);
+  color: var(--ef-panel);
+}
+
+.btn.tiny {
+  height: 24px;
+  padding: 0 calc(9px + var(--ef-cut)) 0 8px;
+  font-size: 11.5px;
+}
+
+/* 不可用不是半透明的墨块：退回浅填充 + 次要文字 */
+.btn:disabled,
+.btn.primary:disabled {
+  opacity: 1;
+  background-color: var(--ef-chip);
+  border-color: transparent;
+  color: var(--ef-ink-2);
+}
+
+.btn.ghost:disabled {
+  background-color: transparent;
+  border-color: var(--ef-rule);
+  color: var(--ef-ink-2);
+}
+
+/* 触屏：主要操作静止就是黄底 */
+@media (hover: none) {
+  .btn.primary {
+    background-color: var(--ef-signal);
+    color: var(--ef-on-signal);
+  }
+}
+
+/* ---------- 5. 三栏骨架 ---------- */
+
+.layout {
+  background: var(--ef-paper);
+}
+
+.pane-left,
+.pane-right {
+  background: var(--ef-paper);
+  border-color: var(--ef-rule);
+  background-image: none;
+}
+
+.pane-center {
+  background: var(--ef-paper);
+}
+
+.panel-head {
+  background: transparent;
+  border-bottom: 1px solid var(--ef-rule);
+  height: 40px;
+  flex-basis: 40px;
+  color: var(--ef-ink-2);
+  font-size: 11px;
+}
+
+.panel-title {
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.panel-meta {
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+  color: var(--ef-ink-2);
+}
+
+.badge {
+  background: var(--ef-chip);
+  border: 0;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+  font-weight: 600;
+  padding: 1px 6px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+/* 左栏视图切换 */
+.side-tabs {
+  background: transparent;
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.side-tab {
+  background: transparent;
+  border: 0;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.side-tab:hover {
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+}
+
+.side-tab.active {
+  background: var(--ef-signal);
+  border-color: transparent;
+  color: var(--ef-on-signal);
+  font-weight: 700;
+}
+
+.tab-badge {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  font-family: var(--ef-font-ui);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+/* 文件 / 记录行 */
+.file-list {
+  padding: 0;
+}
+
+.file-item {
+  border: 0;
+  border-bottom: 1px solid var(--ef-rule);
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--ef-ink);
+  padding: 9px 12px;
+}
+
+.file-item:hover {
+  background: color-mix(in srgb, var(--ef-chip) 45%, transparent);
+}
+
+.file-item.active {
+  border-left-color: var(--ef-ink);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.file-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.file-meta {
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+  color: var(--ef-ink-2);
+}
+
+.file-item.active .file-meta {
+  color: var(--ef-on-signal);
+  opacity: 0.7;
+}
+
+.file-delete:hover,
+.file-rename:hover {
+  color: var(--ef-danger) !important;
+}
+
+/* 大纲 */
+.outline-row:hover {
+  background: color-mix(in srgb, var(--ef-chip) 45%, transparent);
+}
+
+.outline-row.active {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.outline-level,
+.outline-words {
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+  color: var(--ef-ink-2);
+}
+
+/* 待审 / 推演 */
+.inbox-item {
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.inbox-item:hover {
+  background: color-mix(in srgb, var(--ef-chip) 45%, transparent);
+}
+
+.inbox-tag,
+.inbox-time {
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+  color: var(--ef-ink-2);
+}
+
+.job-row {
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+/* ---------- 6. 提示条 ---------- */
+
+.banner {
+  border-bottom: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+  font-size: 12.5px;
+}
+
+.banner.error,
+.banner.warn {
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+}
+
+.banner.error::before,
+.banner.warn::before {
+  content: '注意';
+  margin-right: 8px;
+  padding: 0 0.4em;
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.banner-close {
+  color: var(--ef-ink);
+}
+
+.alert {
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+}
+
+.alert.info {
+  border-color: var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+/* ---------- 7. 编辑器 ---------- */
+
+.editor-wrap,
+.editor-host {
+  background: var(--ef-paper);
+}
+
+.editor-host .cm-editor {
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+}
+
+.editor-wrap .cm-editor .cm-activeLine {
+  background: transparent;
+}
+
+/* 正文阅读宽度：约 38 个汉字 */
+.editor-host .cm-content {
+  max-width: calc(var(--ef-measure) + 56px);
+  margin: 0 auto;
+}
+
+/* ---------- 8. 卡片流 ---------- */
+
+.card-pane,
+.card-main {
+  background: transparent;
+}
+
+.card-row,
+.card-item {
+  border: 0;
+  border-bottom: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+  background: transparent;
+}
+
+.card-row:hover,
+.card-item:hover {
+  background: color-mix(in srgb, var(--ef-chip) 45%, transparent);
+}
+
+.card-item.selected {
+  border-left: 3px solid var(--ef-ink);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.card-name {
+  font-weight: 700;
+}
+
+.card-summary,
+.card-status,
+.card-editor-sub {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-stretch: 112%;
+}
+
+.card-chip {
+  border: 0;
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+  padding: 1px 6px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+.card-chip.auto {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.card-chip-tag {
+  background: transparent;
+  color: inherit;
+  font-size: 9px;
+  opacity: 0.7;
+}
+
+.card-group-head {
+  border-bottom: 1px solid var(--ef-ink);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-stretch: 112%;
+  font-weight: 600;
+}
+
+.card-group-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ef-ink-2);
+}
+
+/* 本章设定条 */
+.chapter-setting {
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+.chapter-setting-label {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 112%;
+}
+
+.chapter-setting-item b {
+  color: var(--ef-ink);
+}
+
+/* ---------- 9. 候选与附带报告 ---------- */
+
+.candidate-body,
+.candidate-foot {
+  background: var(--ef-panel);
+  border-color: var(--ef-rule);
+}
+
+.candidate-aux {
+  border-top: 1px solid var(--ef-rule);
+}
+
+.candidate-view-bar {
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.view-toggle {
+  border: 0;
+}
+
+.view-toggle button {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 10.5px;
+}
+
+.view-toggle button.active {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.diff-ins {
+  background: color-mix(in srgb, var(--ef-signal) 55%, transparent);
+  color: var(--ef-ink);
+}
+
+.diff-del {
+  background: transparent;
+  color: var(--ef-ink-2);
+  text-decoration-color: var(--ef-ink-2);
+}
+
+.consistency-bar,
+.status-suggest,
+.new-entities {
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+/* ---------- 10. 右栏 AI 探讨 ---------- */
+
+.chat-panel {
+  background: var(--ef-paper);
+}
+
+.chat-list {
+  gap: 14px;
+}
+
+.chat-msg,
+.chat-bubble {
+  background: transparent;
+  color: var(--ef-ink);
+  font-family: var(--ef-font-text);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
+.chat-msg.me .chat-bubble,
+.chat-bubble.me {
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+  padding: 8px 10px;
+}
+
+.chat-compose {
+  border-top: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+}
+
+.chat-input {
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+}
+
+.chat-starter {
+  border: 0;
+  border-bottom: 1px solid var(--ef-rule);
+  background: transparent;
+  color: var(--ef-ink-2);
+  font-size: 12px;
+  padding: 7px 4px;
+}
+
+.chat-starter:hover {
+  background: color-mix(in srgb, var(--ef-chip) 45%, transparent);
+  color: var(--ef-ink);
+}
+
+.chat-bubble {
+  border-left: 2px solid var(--ef-rule);
+  padding-left: 10px;
+}
+
+.chat-think {
+  border-left: 2px solid var(--ef-ink-2);
+  color: var(--ef-ink-2);
+}
+
+/* ---------- 11. 状态栏：两套主题都是深色命令条 ---------- */
+
+.statusbar {
+  background-color: #161616;
+  border-top: 0;
+  color: #ededed;
+  font-family: var(--ef-font-ui);
+  font-size: 10.5px;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.statusbar-left,
+.statusbar-right {
+  color: #ededed;
+  opacity: 0.78;
+}
+
+.statusbar-hint {
+  color: #ededed;
+  opacity: 0.6;
+}
+
+.statusbar-warn {
+  padding: 0 6px;
+  background-color: var(--ef-signal);
+  color: #161616;
+  opacity: 1;
+  font-weight: 700;
+}
+
+.statusbar-key {
+  color: #ededed;
+  border-color: rgba(237, 237, 237, 0.35);
+}
+
+.statusbar-key:hover {
+  background-color: var(--ef-signal);
+  color: #161616;
+}
+
+/* ---------- 12. 弹层 ---------- */
+
+.card-editor-backdrop,
+.history-backdrop,
+.extract-backdrop,
+.history-modal-backdrop,
+.shortcuts-backdrop,
+.bp-cast-backdrop {
+  background: var(--ef-scrim, rgba(22, 22, 22, 0.5));
+}
+
+.card-editor,
+.history-drawer,
+.history-modal,
+.extract-panel,
+.shortcuts-card {
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+  color: var(--ef-ink);
+}
+
+.card-editor-head,
+.history-head,
+.extract-head,
+.shortcuts-head,
+.history-modal-head {
+  border-bottom: 1px solid var(--ef-ink);
+  background: transparent;
+}
+
+.card-editor-title,
+.history-title,
+.extract-title,
+.shortcuts-head h3 {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+/* ---------- 13. 故事桌：阅读区 ---------- */
+
+.play-shell {
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+}
+
+.play-head {
+  background: var(--ef-paper);
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.play-title {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+.play-reading {
+  max-width: 720px;
+  padding: 32px clamp(18px, 4vw, 32px) 48px;
+}
+
+.play-opening {
+  border: 1px solid var(--ef-rule);
+  border-left: 3px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+.play-opening-label,
+.play-turn-head,
+.play-clue-label,
+.play-suggest-label,
+.play-ending-label {
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 125%;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ef-ink-2);
+}
+
+.play-opening p,
+.play-narration {
+  font-family: var(--ef-font-text);
+  color: var(--ef-ink);
+  font-size: 16.5px;
+  line-height: 1.95;
+}
+
+.play-turn {
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.play-action-line {
+  color: var(--ef-ink-2);
+  font-size: 13px;
+}
+
+.play-actor {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.play-dialogue-line {
+  border-left: 2px solid var(--ef-rule);
+  background: transparent;
+  color: var(--ef-ink);
+  font-family: var(--ef-font-text);
+  font-size: 14.5px;
+  line-height: 1.85;
+  padding: 4px 0 4px 12px;
+}
+
+.play-speaker {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 10.5px;
+  font-stretch: 112%;
+  font-weight: 700;
+}
+
+.play-suggest {
+  border: 0;
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+  font-size: 12px;
+  padding: 4px calc(10px + var(--ef-cut)) 4px 9px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+.play-suggest:hover {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.play-clue-strip {
+  border-bottom: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+}
+
+.play-clue {
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 10.5px;
+  font-stretch: 112%;
+  padding: 2px 7px;
+}
+
+.play-composer {
+  border-top: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+}
+
+.play-textarea {
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-text);
+  font-size: 13.5px;
+}
+
+.play-ending {
+  border: 1px solid var(--ef-ink);
+  border-top: 4px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+.play-ending h3 {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+.play-ending p {
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-text);
+}
+
+/* ---------- 14. 故事桌：卡片 / 表格 / 入口 ---------- */
+
+.play-card,
+.play-table,
+.play-preview,
+.play-hub-session {
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+}
+
+.play-card:hover,
+.play-hub-session:hover {
+  border-color: var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+.play-card-title {
+  font-family: var(--ef-font-ui);
+  font-weight: 700;
+}
+
+.play-card-sub,
+.play-table-state,
+.play-hub-session span,
+.play-hub-hero p,
+.play-hub-kicker {
+  color: var(--ef-ink-2);
+}
+
+.play-hub-kicker {
+  font-family: var(--ef-font-ui);
+  font-size: 10px;
+  font-stretch: 125%;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.play-hub-hero h1 {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+.play-chip {
+  border: 0;
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-size: 11.5px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+.play-chip:hover,
+.play-chip.active {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.play-choice {
+  border: 0;
+  border-bottom: 1px solid var(--ef-rule);
+  background: transparent;
+  color: var(--ef-ink);
+}
+
+.play-choice:hover,
+.play-choice.active {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.play-choice strong {
+  font-family: var(--ef-font-ui);
+  font-weight: 700;
+}
+
+/* 开局向导的步骤：当前步黄块，已走过墨块 */
+.play-step-index {
+  font-family: var(--ef-font-ui);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.play-step.active .play-step-index {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+/* ---------- 15. 故事板 ---------- */
+
+.sb-canvas-wrap,
+.sb-canvas,
+.storyboard-main,
+.sb-drawer,
+.sb-detail {
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+}
+
+.sb-head {
+  background: var(--ef-paper);
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.sb-title {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+.sb-canvas {
+  background-color: var(--ef-paper);
+  background-image: none;
+}
+
+/* 关系线：纸上一律用墨线；选中/相邻靠深浅、线宽和标签区分，不用淡灰 */
+.sb-edge {
+  stroke: var(--ef-ink-2);
+  stroke-width: 1.4;
+  opacity: 0.7;
+}
+
+.sb-edge.near {
+  stroke: var(--ef-ink);
+  stroke-width: 1.8;
+  opacity: 0.85;
+}
+
+.sb-edge.active {
+  stroke: var(--ef-ink);
+  stroke-width: 2.6;
+  opacity: 1;
+}
+
+/* 关系名是信息，不是装饰：黄底墨字，任何主题都读得清 */
+.sb-edge-label {
+  border: 0;
+  padding: 2px 8px;
+  background-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.sb-edge-label:hover,
+.sb-edge-label.active {
+  border-color: transparent;
+  background-color: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.sb-node {
+  border: 1px solid var(--ef-ink-2);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+}
+
+.sb-node:hover {
+  border-color: var(--ef-ink);
+}
+
+.sb-node.active {
+  border-color: var(--ef-ink);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.sb-node.active .sb-node-role {
+  color: var(--ef-on-signal);
+  opacity: 0.72;
+}
+
+.sb-node-name {
+  font-weight: 700;
+}
+
+.sb-node-role {
+  color: var(--ef-ink-2);
+}
+
+.sb-canvas-empty,
+.sb-canvas-hint {
+  color: var(--ef-ink-2);
+}
+
+.sb-node-name {
+  font-weight: 700;
+}
+
+.sb-drawer {
+  border-left: 1px solid var(--ef-ink);
+}
+
+.sb-notice {
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+/* ---------- 16. 引导 / 快捷键 ---------- */
+
+.tour-bubble,
+.shortcuts-card {
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+  color: var(--ef-ink);
+}
+
+.tour-title,
+.shortcuts-head h3 {
+  font-family: var(--ef-font-ui);
+  font-weight: 800;
+}
+
+.shortcut-key,
+.shortcut-keys kbd {
+  background: var(--ef-chip);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-mono);
+}
+
+/* ---------- 17. 主题切换按钮 ---------- */
+
+.ef-theme-toggle {
+  appearance: none;
+  border: 0;
+  padding: 4px calc(9px + var(--ef-cut)) 4px 9px;
+  background-color: var(--ef-chip);
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 11px;
+  font-stretch: 125%;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--ef-cut)), calc(100% - var(--ef-cut)) 100%, 0 100%);
+}
+
+.ef-theme-toggle:hover {
+  background-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+/* ---------- 18. 减少动态效果 ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .app *,
+  .app *::before,
+  .app *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

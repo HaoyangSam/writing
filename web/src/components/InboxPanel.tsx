@@ -166,10 +166,7 @@ export function InboxPanel(props: InboxPanelProps) {
       {props.inbox.length === 0 ? (
         <div className="inbox-empty">
           <div className="inbox-empty-title">还没有报告</div>
-          <p>
-            点「检查本章」，拿本章的卡片逐条对正文，只找硬伤。
-            报告不会自动改任何东西——它先进这里，等你过目。
-          </p>
+          <p>点「检查本章」，拿本章卡片对正文找硬伤；报告不会自动改任何东西。</p>
         </div>
       ) : (
         <div className="inbox-list">

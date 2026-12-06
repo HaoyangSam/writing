@@ -1,13 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as api from './api/client'
+import { captureNotice, draftFromFragment, isMethodCapture } from './cardCapture'
 import { CardForm, type CardDraft } from './components/CardForm'
+import { CastWorkspace } from './components/CastWorkspace'
+import { readStorage, writeStorage } from './lib/storage'
 import { CopilotPanel, type ChatSeed } from './components/CopilotPanel'
 import { Editor, type EditorHandle, type SelectionInfo } from './components/Editor'
 import { HistoryPanel, type HistoryPreview } from './components/HistoryPanel'
-import { InboxReader } from './components/InboxReader'
 import { Sidebar, type SidebarTab } from './components/Sidebar'
+import { ThemeToggle } from './components/ThemeToggle'
+
+// 报告阅读层也带 Markdown 渲染链；不打开报告就不加载。
+const InboxReader = lazy(() =>
+  import('./components/InboxReader').then((module) => ({ default: module.InboxReader })),
+)
+
+// 开局与故事桌整层懒加载：不玩的时候不该为它付首屏体积。
+const PlayWorkbench = lazy(() =>
+  import('./components/play/PlayWorkbench').then((module) => ({ default: module.PlayWorkbench })),
+)
+
+// 故事板同样懒加载：不打开关系网就不加载图形与探讨链。
+const Storyboard = lazy(() =>
+  import('./components/storyboard/Storyboard').then((module) => ({ default: module.Storyboard })),
+)
+import { PlayHub } from './components/play/PlayHub'
 import { ShortcutsDialog } from './onboarding/ShortcutsDialog'
-import { markHintDone } from './onboarding/hints'
+import { Tour } from './onboarding/Tour'
+import { markHintDone, resetHints } from './onboarding/hints'
+import { emitTourEvent } from './onboarding/tourEvents'
+import { useTour } from './onboarding/useTour'
 
 interface Snapshot {
   from: number
@@ -17,7 +39,6 @@ interface Snapshot {
 
 type Banner = { type: 'error' | 'warn'; text: string } | null
 
-const MODE_STORAGE_KEY = 'writing.workMode'
 const CHAPTER_HINTS_KEY = 'writing.chapterHints'
 
 /**
@@ -26,7 +47,7 @@ const CHAPTER_HINTS_KEY = 'writing.chapterHints'
  */
 function readChapterHints(): Record<string, string[]> {
   try {
-    const raw = window.localStorage.getItem(CHAPTER_HINTS_KEY)
+    const raw = readStorage(CHAPTER_HINTS_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object') return {}
@@ -52,21 +73,27 @@ function formatUsage(usage: api.UsageInfo): string {
   return `缓存 ${percent}% · 入 ${usage.promptTokens} / 出 ${usage.completionTokens}${tail}`
 }
 
-/** 记住上次选择的工作模式；localStorage 不可用时静默回落到默认模式。 */
-function readStoredMode(): api.WorkMode {
-  try {
-    const raw = window.localStorage.getItem(MODE_STORAGE_KEY)
-    if (api.isWorkMode(raw)) return raw
-  } catch {
-    // 隐私模式或禁用存储时忽略
+/** 新建文件时给一个不撞名的默认名，省得用户每次手改序号。 */
+function nextUntitledName(files: Array<{ name: string }>): string {
+  const used = new Set(files.map((file) => file.name.toLowerCase()))
+  for (let index = 1; index < 1000; index += 1) {
+    const name = index === 1 ? '未命名.md' : `未命名-${index}.md`
+    if (!used.has(name)) return name
   }
-  return api.DEFAULT_WORK_MODE
+  return `未命名-${Date.now()}.md`
 }
 
-export default function App() {
+interface AppProps {
+  /** 回到基础版；切走会卸载专业版界面，未保存修改必须先确认 */
+  onOpenBasic: () => void
+  /** 基础版点「写成小说」带过来的会话：直接打开故事桌 */
+  entrySessionId?: string | null
+}
+
+export default function App({ onOpenBasic, entrySessionId }: AppProps) {
   const [files, setFiles] = useState<api.FileMeta[]>([])
+  const [filesLoading, setFilesLoading] = useState(false)
   const [activeFile, setActiveFile] = useState<string | null>(null)
-  const [mode, setMode] = useState<api.WorkMode>(readStoredMode)
   const [doc, setDoc] = useState('')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -75,13 +102,33 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [instruction, setInstruction] = useState('')
   const [candidate, setCandidate] = useState('')
-  const [candidateMode, setCandidateMode] = useState<api.WorkMode | null>(null)
   const [generating, setGenerating] = useState(false)
   const [candidateError, setCandidateError] = useState<string | null>(null)
   const [truncated, setTruncated] = useState(false)
+  /** 生成候选的即时设定核对：idle 不显示，checking 显示进行中，done 显示报告。不阻塞接受。 */
+  const [candidateCheck, setCandidateCheck] = useState<
+    | { status: 'idle' }
+    | { status: 'checking' }
+    | { status: 'done'; summary: string; text: string }
+  >({ status: 'idle' })
+  /** 生成候选里检测到的、尚未建卡的新人物/设定：idle 不显示，done 有值才列出来 */
+  const [candidateNewEntities, setCandidateNewEntities] = useState<
+    | { status: 'idle' }
+    | { status: 'detecting' }
+    | { status: 'done'; entities: api.DetectedEntity[] }
+  >({ status: 'idle' })
+  /** 生成候选触发的卡片状态更新建议：idle/checking 不显示，done 有建议才列出来 */
+  const [candidateStatusSuggest, setCandidateStatusSuggest] = useState<
+    | { status: 'idle' }
+    | { status: 'checking' }
+    | { status: 'done'; updates: api.StatusSuggestion[] }
+  >({ status: 'idle' })
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null)
   const [status, setStatus] = useState('就绪')
   const [banner, setBanner] = useState<Banner>(null)
+  /** 当前可用文风列表；读不到就保持 null，不影响写作 */
+  const [styleCatalog, setStyleCatalog] = useState<api.StyleCatalog | null>(null)
+  const [styleSaving, setStyleSaving] = useState(false)
   /** 上一次生成的用量，用来在状态栏显示缓存命中率；测试缓存是否真的生效 */
   const [usage, setUsage] = useState<api.UsageInfo | null>(null)
 
@@ -97,6 +144,13 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
   const [focusMode, setFocusMode] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [playOpen, setPlayOpen] = useState(Boolean(entrySessionId))
+  /** 从试玩页点「继续」时带着的局；换局要重挂载工作台 */
+  const [playEntrySessionId, setPlayEntrySessionId] = useState<string | null>(entrySessionId ?? null)
+  /** 主工作区：写故事 / 人物 / 关系 / 试玩。开局是覆盖层，不占这个状态。 */
+  const [workspaceView, setWorkspaceView] = useState<'write' | 'cast' | 'relations' | 'play'>(
+    entrySessionId ? 'play' : 'write',
+  )
 
   const [outline, setOutline] = useState<api.OutlineChapter[]>([])
   const [outlineLoading, setOutlineLoading] = useState(false)
@@ -107,11 +161,21 @@ export default function App() {
   const [cardsError, setCardsError] = useState<string | null>(null)
   /** 勾选注入的卡片文件名。顺序即勾选顺序，用于右侧 chip 展示。 */
   const [pickedCards, setPickedCards] = useState<string[]>([])
+  // 事件回调里要立刻知道当前勾了几张，不能等下一次渲染。
+  const pickedCardsRef = useRef(pickedCards)
+  pickedCardsRef.current = pickedCards
+  // 同理：自动带入算进容量后，回调里要立刻看到「有效集合」有几张
+  const selectedCardsRef = useRef<api.CardRecord[]>([])
 
   /** 卡片编辑器：null = 关闭；'create' = 新建；CardRecord = 编辑那一张 */
   const [cardEditor, setCardEditor] = useState<'create' | api.CardRecord | null>(null)
   const [cardSaving, setCardSaving] = useState(false)
   const [cardFormError, setCardFormError] = useState<string | null>(null)
+  const [cardSeed, setCardSeed] = useState<CardDraft | null>(null)
+  const [cardNotice, setCardNotice] = useState<string | null>(null)
+  const [cardFormSeq, setCardFormSeq] = useState(0)
+  /** 编辑器侧「存为卡片」正在让 AI 拆字段：拆完才开表单，避免边敲边被回写冲掉 */
+  const [cardExtracting, setCardExtracting] = useState(false)
   /** 右栏看哪一页：卡片「和它聊聊」要能从左栏切过去 */
   const [copilotTab, setCopilotTab] = useState<'candidate' | 'chat'>('candidate')
   const [chatSeed, setChatSeed] = useState<ChatSeed | null>(null)
@@ -120,6 +184,8 @@ export default function App() {
   const [cardsFilter, setCardsFilter] = useState<string | null>(null)
   /** 每章被忽略的提示条卡片，localStorage 持久化 */
   const [chapterHints, setChapterHints] = useState<Record<string, string[]>>(readChapterHints)
+  /** 本章被用户手动「移除自动带入」的卡：仅本次会话有效，不写 localStorage */
+  const [excludedAuto, setExcludedAuto] = useState<Record<string, string[]>>({})
 
   /** 演示沙盒：只在空书架时给入口，产物随时可清 */
   const [demo, setDemo] = useState<api.DemoStatus | null>(null)
@@ -144,18 +210,23 @@ export default function App() {
   const savingRef = useRef(false)
   const chapterLinkRef = useRef(false)
   const bootedRef = useRef(false)
-  const modeRef = useRef<api.WorkMode>(mode)
-  modeRef.current = mode
 
   // 同步 ref：用于防止 React 状态更新延迟导致的假保存、切文件串台与旧响应回写。
   const docRef = useRef('')
   const activeFileRef = useRef<string | null>(null)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
   const expectedMtimeRef = useRef<string | null>(null)
   const editVersionRef = useRef(0)
   const sessionRef = useRef(0)
   const generationTokenRef = useRef(0)
+  /** 候选文本镜像：流式生成时同步写，done 后核对要拿到最新完整候选，不依赖 state 刷新时机 */
+  const candidateRef = useRef('')
+  /** 全库卡片镜像：done 后检测新实体要拿最新卡片名去重，不依赖 state 闭包 */
+  const cardsRef = useRef<api.CardRecord[]>([])
 
   const refreshFiles = useCallback(async (): Promise<api.FileMeta[]> => {
+    setFilesLoading(true)
     try {
       const data = await api.listFiles()
       setFiles(data.files)
@@ -163,11 +234,48 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '读取文件列表失败' })
       return []
+    } finally {
+      setFilesLoading(false)
     }
   }, [])
 
-  const refreshOutline = useCallback(async (): Promise<void> => {
-    setOutlineLoading(true)
+  /**
+   * 文风列表单独加载：读失败只影响顶栏下拉框，不挡住写作。
+   * 切换后后端下一次生成就会用新文风，前端不需要清候选或重载文件。
+   */
+  const refreshStyles = useCallback(async (): Promise<void> => {
+    try {
+      setStyleCatalog(await api.fetchStyleProfiles())
+    } catch {
+      setStyleCatalog(null)
+    }
+  }, [])
+
+  const changeStyle = useCallback(
+    async (id: string): Promise<void> => {
+      if (styleSaving) return
+      setStyleSaving(true)
+      try {
+        const next = await api.setActiveStyle(id)
+        setStyleCatalog(next)
+        const name =
+          id === 'default'
+            ? next.default.source === 'manual'
+              ? '默认文风（workspace/style.md 手动覆盖）'
+              : '默认文风'
+            : id
+        setStatus(`已切换文风：${name}；下一次生成立即生效`)
+      } catch (error) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '切换文风失败' })
+        void refreshStyles()
+      } finally {
+        setStyleSaving(false)
+      }
+    },
+    [refreshStyles, styleSaving],
+  )
+
+  const refreshOutline = useCallback(async (): Promise<void> => {    setOutlineLoading(true)
     setOutlineError(null)
     try {
       const data = await api.fetchOutline()
@@ -249,6 +357,18 @@ export default function App() {
     }
   }, [])
 
+  /** 清掉候选区与生成快照：换文件、导航、丢弃、恢复历史时语义完全一致。 */
+  const clearCandidate = useCallback(() => {
+    setCandidate('')
+    candidateRef.current = ''
+    setCandidateError(null)
+    setSnapshot(null)
+    setTruncated(false)
+    setCandidateCheck({ status: 'idle' })
+    setCandidateNewEntities({ status: 'idle' })
+    setCandidateStatusSuggest({ status: 'idle' })
+  }, [])
+
   const loadFile = useCallback(async (name: string): Promise<boolean> => {
     const session = ++sessionRef.current
     try {
@@ -267,11 +387,7 @@ export default function App() {
       editorRef.current?.replaceAll(data.content)
       setDirty(false)
       setSelection(null)
-      setSnapshot(null)
-      setCandidate('')
-      setCandidateMode(null)
-      setCandidateError(null)
-      setTruncated(false)
+      clearCandidate()
       setHistoryOpen(false)
       setHistoryEntries([])
       setHistoryError(null)
@@ -285,7 +401,7 @@ export default function App() {
       }
       return false
     }
-  }, [])
+  }, [clearCandidate])
 
   // 首次启动：读健康状态、列文件、自动打开最近修改的一个
   useEffect(() => {
@@ -302,11 +418,12 @@ export default function App() {
       const list = await refreshFiles()
       if (list.length > 0) await loadFile(list[0].name)
       void refreshCards()
+      void refreshStyles()
       void refreshDemo()
       void refreshJobs()
       void refreshInbox()
     })()
-  }, [refreshFiles, loadFile, refreshCards, refreshDemo, refreshJobs, refreshInbox])
+  }, [refreshFiles, loadFile, refreshCards, refreshStyles, refreshDemo, refreshJobs, refreshInbox])
 
   // 文件列表一变（保存、新建、外部改动）就重扫大纲。纯本地读，几十个文件是毫秒级。
   useEffect(() => {
@@ -318,15 +435,21 @@ export default function App() {
     [jobs],
   )
 
-  // 有任务在跑就轮询：任务一结束，报告往往刚落盘，顺手把待审区也重读一次。
+  /** 三步巡游：只在空书架的新用户自动出现；专注与弹层打开时暂停。 */
+  const tour = useTour({
+    autoStart: demo?.workspaceEmpty === true,
+    paused: focusMode || Boolean(cardEditor) || Boolean(inboxItem) || historyOpen || shortcutsOpen,
+  })
+
+  // 有任务在跑就轮询任务状态。待审区只在任务全部结束后重读一次：
+  // 每 1.5 秒把上百份报告重新 stat + read 一遍，纯属空转。
   useEffect(() => {
     if (activeJobCount === 0) return
     const timer = window.setInterval(() => {
       void refreshJobs()
-      void refreshInbox()
-    }, 1500)
+    }, 2000)
     return () => window.clearInterval(timer)
-  }, [activeJobCount, refreshJobs, refreshInbox])
+  }, [activeJobCount, refreshJobs])
 
   // 从「有任务」掉到「没任务」的那一下补一次，防最后一次轮询早于报告落盘
   const prevActiveJobsRef = useRef(0)
@@ -346,16 +469,24 @@ export default function App() {
         setFocusMode((prev) => !prev)
         return
       }
-      // 卡片编辑器与报告阅读层开着时，Esc 归它们自己处理：
+      // 卡片编辑器、报告阅读层、历史上抽屉开着时，Esc 归它们自己处理：
       // 先关弹层，不能顺手把专注模式也退了
-      if (event.key === 'Escape' && focusMode && !cardEditor && !inboxItem && !shortcutsOpen) {
+      if (
+        event.key === 'Escape' &&
+        focusMode &&
+        !cardEditor &&
+        !inboxItem &&
+        !shortcutsOpen &&
+        !historyOpen &&
+        !playOpen
+      ) {
         setFocusMode(false)
       }
     }
     // 用捕获阶段：CodeMirror 在主输入框上也监听 keydown，捕获能确保不被它的处理器吃掉
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [focusMode, cardEditor, inboxItem, shortcutsOpen])
+  }, [focusMode, cardEditor, inboxItem, shortcutsOpen, historyOpen, playOpen])
 
   // `?` 唤出快捷键表。输入框/编辑器里按问号不弹——那是正文里要打的字。
   useEffect(() => {
@@ -390,12 +521,9 @@ export default function App() {
   const cancelGenerationForNavigation = useCallback(() => {
     if (!generating && !abortRef.current) return
     invalidateGeneration()
-    setCandidate('')
-    setCandidateError(null)
-    setSnapshot(null)
-    setTruncated(false)
+    clearCandidate()
     setStatus('已停止生成')
-  }, [generating, invalidateGeneration])
+  }, [generating, invalidateGeneration, clearCandidate])
 
   const handleSelect = useCallback(
     (name: string) => {
@@ -546,10 +674,16 @@ export default function App() {
   const createFile = useCallback(async () => {
     if (savingRef.current) return
 
-    const input = window.prompt('新建文件名（需 .md 后缀）', '未命名.md')
+    const input = window.prompt('新建文件名（可省略 .md）', nextUntitledName(files))
     if (input === null) return
-    const name = input.trim()
-    if (!name) return
+    const trimmed = input.trim()
+    if (!trimmed) return
+    const name = /\.md$/i.test(trimmed) ? trimmed : `${trimmed}.md`
+
+    if (files.some((file) => file.name.toLowerCase() === name.toLowerCase())) {
+      setBanner({ type: 'warn', text: `已有同名文件「${name}」，换一个名字再建` })
+      return
+    }
     if (dirty && !window.confirm('当前文件有未保存的修改，继续新建会丢失它们。确定吗？')) return
 
     if (generating || abortRef.current) cancelGenerationForNavigation()
@@ -561,7 +695,7 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '新建失败' })
     }
-  }, [dirty, generating, cancelGenerationForNavigation, refreshFiles, loadFile])
+  }, [dirty, files, generating, cancelGenerationForNavigation, refreshFiles, loadFile])
 
   /**
    * 正文改名。
@@ -652,6 +786,83 @@ export default function App() {
   )
 
   /**
+   * 删除正文：先确认，再软删。
+   *
+   * 删的是当前打开的文件时，优先打开列表里的下一份；一份都不剩就清空编辑器。
+   * 卡片里的章节关联由后端一起摘掉，所以删完要重拉卡片列表，避免界面显示死链。
+   */
+  const deleteFile = useCallback(
+    async (name: string): Promise<boolean> => {
+      if (savingRef.current) {
+        setBanner({ type: 'warn', text: '正在保存，稍后再删除' })
+        return false
+      }
+
+      const isActive = activeFileRef.current === name
+      const message =
+        isActive && dirty
+          ? `删除「${name}」会丢弃未保存的修改，并移进 workspace/.trash/。继续？`
+          : `删除「${name}」？\n会移进 workspace/.trash/，可手动找回；卡片里的章节关联会一并摘掉。`
+      if (!window.confirm(message)) return false
+
+      try {
+        const result = await api.deleteFile(name)
+        const list = await refreshFiles()
+        const cardList = await refreshCards()
+        void refreshOutline()
+
+        // 所有拿文件名当键的界面状态一起清掉，不留指向已删文件的幽灵
+        setCardsFilter((prev) => (prev === name ? null : prev))
+        setChapterHints((prev) => {
+          if (!(name in prev)) return prev
+          const next = { ...prev }
+          delete next[name]
+          return next
+        })
+        setCardEditor((prev) =>
+          prev && prev !== 'create'
+            ? cardList.find((card) => card.file === prev.file) ?? prev
+            : prev,
+        )
+
+        if (isActive) {
+          const next = list[0]
+          if (next) {
+            await loadFile(next.name)
+          } else {
+            abortRef.current?.abort()
+            abortRef.current = null
+            setGenerating(false)
+            activeFileRef.current = null
+            docRef.current = ''
+            expectedMtimeRef.current = null
+            editVersionRef.current = 0
+            setActiveFile(null)
+            setDoc('')
+            setDirty(false)
+            setSelection(null)
+            clearCandidate()
+            editorRef.current?.replaceAll('')
+          }
+        }
+
+        setStatus(`已移入回收站：${result.trashedTo}`)
+        if (result.cards.updated.length > 0) {
+          setBanner({
+            type: 'warn',
+            text: `已从 ${result.cards.updated.length} 张卡片上摘掉「${name}」的章节关联`,
+          })
+        }
+        return true
+      } catch (error) {
+        setBanner({ type: 'error', text: error instanceof Error ? error.message : '删除失败' })
+        return false
+      }
+    },
+    [clearCandidate, dirty, loadFile, refreshCards, refreshFiles, refreshOutline],
+  )
+
+  /**
    * 候选区差异视图的底稿：这次生成要替换掉的那段原文。
    * 必须 memo：每次渲染都重新 slice 会得到一个「新字符串」，候选区那边会误以为换了底稿而重置视图。
    */
@@ -660,12 +871,44 @@ export default function App() {
     [snapshot],
   )
 
+  /**
+   * 本章自动带入的卡：已挂到当前章、没手动勾、也没被本次会话移除的。
+   * 手动勾选优先，自动只补满到 3 张——容量红线不动。
+   */
+  const autoCards = useMemo<api.CardRecord[]>(() => {
+    if (!activeFile) return []
+    const room = api.MAX_PROMPT_CARDS - pickedCards.length
+    if (room <= 0) return []
+    const excluded = new Set(excludedAuto[activeFile] ?? [])
+    return cards
+      .filter(
+        (card) =>
+          card.chapters.includes(activeFile) &&
+          !pickedCards.includes(card.file) &&
+          !excluded.has(card.file),
+      )
+      .slice(0, room)
+  }, [activeFile, cards, pickedCards, excludedAuto])
+
+  const autoCardFiles = useMemo(() => new Set(autoCards.map((card) => card.file)), [autoCards])
+
+  // 有效集合 = 手动勾选 + 本章自动带入。生成与探讨共用这一批。
   const selectedCards = useMemo(
-    () =>
-      pickedCards
+    () => [
+      ...pickedCards
         .map((file) => cards.find((card) => card.file === file))
         .filter((card): card is api.CardRecord => Boolean(card)),
-    [pickedCards, cards],
+      ...autoCards,
+    ],
+    [pickedCards, cards, autoCards],
+  )
+  selectedCardsRef.current = selectedCards
+  cardsRef.current = cards
+
+  /** 写作时常驻可见：本章挂了哪些卡、各自的一句话设定。 */
+  const chapterSettingCards = useMemo(
+    () => (activeFile ? cards.filter((card) => card.chapters.includes(activeFile)) : []),
+    [activeFile, cards],
   )
 
   /** 大纲是章节的唯一来源：关联只能指向大纲里真实存在的文件。 */
@@ -789,13 +1032,14 @@ export default function App() {
    */
   const chapterHint = useMemo(() => {
     if (!activeFile) return null
-    // 已经勾满 3 张时不再提示：一个点不动的建议就是噪音
-    if (pickedCards.length >= api.MAX_PROMPT_CARDS) return null
+    // 有效集合（含自动带入）已满时不再提示：一个点不动的建议就是噪音
+    if (selectedCards.length >= api.MAX_PROMPT_CARDS) return null
     const dismissed = new Set(chapterHints[activeFile] ?? [])
+    const effective = new Set(selectedCards.map((card) => card.file))
     const linked = cards.filter(
       (card) =>
         card.chapters.includes(activeFile) &&
-        !pickedCards.includes(card.file) &&
+        !effective.has(card.file) &&
         !dismissed.has(card.file),
     )
     if (linked.length === 0) return null
@@ -804,19 +1048,15 @@ export default function App() {
       title: chapterTitles.get(activeFile) ?? activeFile,
       cards: linked,
     }
-  }, [activeFile, cards, pickedCards, chapterHints, chapterTitles])
+  }, [activeFile, cards, selectedCards, chapterHints, chapterTitles])
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CHAPTER_HINTS_KEY, JSON.stringify(chapterHints))
-    } catch {
-      // 隐私模式下写不进去，忽略：提示条多出现几次不是错误
-    }
+    writeStorage(CHAPTER_HINTS_KEY, JSON.stringify(chapterHints))
   }, [chapterHints])
 
   const pickChapterCards = useCallback(() => {
     if (!chapterHint) return
-    const room = api.MAX_PROMPT_CARDS - pickedCards.length
+    const room = api.MAX_PROMPT_CARDS - selectedCards.length
     if (room <= 0) {
       setBanner({
         type: 'warn',
@@ -829,7 +1069,7 @@ export default function App() {
     setStatus(`已勾选本章 ${files.length} 张设定`)
     // 他按过这个按钮了，「可以全部勾上」这条教学到此为止
     markHintDone('pickCards')
-  }, [chapterHint, pickedCards])
+  }, [chapterHint, selectedCards])
 
   const dismissChapterHint = useCallback(() => {
     if (!activeFile || !chapterHint) return
@@ -840,13 +1080,33 @@ export default function App() {
     })
   }, [activeFile, chapterHint])
 
+  /**
+   * 从「交给 AI 的设定」里移除一张：手动勾的从 pickedCards 摘掉；
+   * 自动带入的记进本章的排除名单，本次会话不再自动带（不持久化）。
+   */
+  const removeEffectiveCard = useCallback(
+    (file: string) => {
+      if (pickedCardsRef.current.includes(file)) {
+        setPickedCards((prev) => prev.filter((item) => item !== file))
+        return
+      }
+      if (!activeFile) return
+      setExcludedAuto((prev) => {
+        const list = new Set(prev[activeFile] ?? [])
+        list.add(file)
+        return { ...prev, [activeFile]: [...list] }
+      })
+    },
+    [activeFile],
+  )
+
   const toggleCard = useCallback(
     (card: api.CardRecord) => {
       if (pickedCards.includes(card.file)) {
         setPickedCards((prev) => prev.filter((file) => file !== card.file))
         return
       }
-      if (pickedCards.length >= api.MAX_PROMPT_CARDS) {
+      if (selectedCardsRef.current.length >= api.MAX_PROMPT_CARDS) {
         setBanner({
           type: 'warn',
           text: `一次最多带 ${api.MAX_PROMPT_CARDS} 张卡片，先取消一张`,
@@ -912,9 +1172,29 @@ export default function App() {
       // 失败向上抛，由探讨区的表单就地显示原因（重名、空字段等）
       const result = await api.createCard(input)
       await refreshCards()
-      setStatus(`已存入卡片：${result.card.name}`)
+
+      // 存完就勾上：新卡立刻进入下一次生成，不用再跑回左栏找它。
+      // 已经带满 3 张时不硬塞，只在状态栏说明。
+      const already = pickedCardsRef.current.includes(result.card.file)
+      const room = selectedCardsRef.current.length < api.MAX_PROMPT_CARDS
+      if (!already && room) {
+        setPickedCards((prev) =>
+          prev.includes(result.card.file) || prev.length >= api.MAX_PROMPT_CARDS
+            ? prev
+            : [...prev, result.card.file],
+        )
+      }
+
+      setStatus(
+        already
+          ? `已存入卡片：${result.card.name}`
+          : room
+            ? `已存入并勾选「${result.card.name}」，下一次生成会带上它`
+            : `已存入卡片「${result.card.name}」；已带满 ${api.MAX_PROMPT_CARDS} 张，这次没有自动勾选`,
+      )
       // 存成过一张卡，探讨区那条「选中一句 → 存为卡片」就不用再教了
       markHintDone('chatCapture')
+      emitTourEvent('card-saved')
       return result.card
     },
     [refreshCards],
@@ -922,11 +1202,124 @@ export default function App() {
 
   const openCreateCard = useCallback(() => {
     setCardFormError(null)
+    setCardSeed(null)
+    setCardNotice(null)
+    setCardFormSeq((value) => value + 1)
     setCardEditor('create')
   }, [])
 
   const openEditCard = useCallback((card: api.CardRecord) => {
     setCardFormError(null)
+    setCardSeed(null)
+    setCardNotice(null)
+    setCardFormSeq((value) => value + 1)
+    setCardEditor(card)
+  }, [])
+
+  /**
+   * 正文里选中的一段 → 先让 AI 拆字段，再预填卡片表单，默认挂到当前章。
+   * 与探讨区「整段存卡」走同一套抽取：规则保底、AI 覆盖、失败静默回退、方法论不进 summary。
+   */
+  const captureSelectionAsCard = useCallback(async () => {
+    if (!selection || !selection.text.trim() || cardExtracting) return
+    const raw = selection.text
+    const ruleDraft = draftFromFragment(raw)
+    // 方法论判断和规则层共用一套：AI 给了 summary 也不让它进——它会跟着每一次生成跑
+    const method = isMethodCapture(raw)
+    const baseNotice = captureNotice('fragment', ruleDraft, raw)
+
+    // 没配 Key 就别让用户干等：直接用规则预填，行为和改之前一致
+    if (hasApiKey === false) {
+      setCardFormError(null)
+      setCardSeed(ruleDraft)
+      setCardNotice(baseNotice)
+      setCardFormSeq((value) => value + 1)
+      setCardEditor('create')
+      return
+    }
+
+    setCardExtracting(true)
+    let draft = ruleDraft
+    let notice = baseNotice
+    let failed = false
+    try {
+      const res = await api.extractCardFields({ raw, source: 'fragment' })
+      const s = res.card
+      // 规则保底，AI 覆盖非空字段；方法论时 summary 仍留空
+      draft = {
+        ...ruleDraft,
+        name: s.name.trim() || ruleDraft.name,
+        role: ['主角', '配角', '设定'].includes(s.role.trim()) ? s.role.trim() : ruleDraft.role,
+        summary: method ? '' : s.summary.trim() || ruleDraft.summary,
+        status: s.status.trim() || ruleDraft.status,
+        // AI 给了档案就用 AI 的，否则保留规则留档的原文
+        body: s.body.trim() || ruleDraft.body,
+      }
+      notice = '字段由 AI 从这段文字拆解，请核对后保存；「一句话设定」会跟着每一次生成跑。'
+    } catch {
+      // 任意失败（无 Key、并发满、模型抽风）都静默回退规则结果，不让存卡这条链路断
+      failed = true
+    } finally {
+      setCardExtracting(false)
+    }
+    if (failed) {
+      notice = baseNotice
+        ? `${baseNotice}（AI 拆解不可用，已用规则预填）`
+        : 'AI 拆解不可用，已用规则预填，请核对。'
+    }
+    setCardFormError(null)
+    setCardSeed(draft)
+    setCardNotice(notice)
+    setCardFormSeq((value) => value + 1)
+    setCardEditor('create')
+  }, [selection, hasApiKey, cardExtracting])
+
+  /**
+   * 把生成时扫到的新实体存成卡片：用模型给的建议字段预填 CardForm，默认挂上当前章。
+   * 作者核对后保存才真正落盘——这里只开表单，不写文件。
+   */
+  const saveDetectedEntity = useCallback(
+    (entity: api.DetectedEntity) => {
+      const draft: CardDraft = {
+        name: entity.name,
+        role: entity.role,
+        summary: entity.summary,
+        status: '',
+        body: '',
+        chapters: activeFile ? [activeFile] : [],
+      }
+      setCardFormError(null)
+      setCardSeed(draft)
+      setCardNotice('字段由 AI 从刚生成的正文里拆解，请核对后保存；「一句话设定」会跟着每一次生成跑。')
+      setCardFormSeq((value) => value + 1)
+      setCardEditor('create')
+    },
+    [activeFile],
+  )
+
+  /**
+   * 应用状态更新建议：用建议的新 status 预填 CardForm，作者核对后保存才真正落盘。
+   * 只改 status，其余字段沿用卡片当前值；找不到对应卡就静默忽略。
+   */
+  const applyStatusSuggest = useCallback((suggestion: api.StatusSuggestion) => {
+    const card = cardsRef.current.find((item) => item.name === suggestion.cardName)
+    if (!card) return
+    const draft: CardDraft = {
+      name: card.name,
+      role: card.role,
+      summary: card.summary,
+      status: suggestion.suggestedStatus,
+      body: card.body,
+      chapters: card.chapters,
+    }
+    setCardFormError(null)
+    setCardSeed(draft)
+    setCardNotice(
+      suggestion.currentStatus.trim()
+        ? `建议把「${card.name}」的状态从「${suggestion.currentStatus}」改为「${suggestion.suggestedStatus}」。请核对后保存。`
+        : `建议给「${card.name}」填上状态「${suggestion.suggestedStatus}」。请核对后保存。`,
+    )
+    setCardFormSeq((value) => value + 1)
     setCardEditor(card)
   }, [])
 
@@ -934,6 +1327,8 @@ export default function App() {
     if (cardSaving) return
     setCardEditor(null)
     setCardFormError(null)
+    setCardSeed(null)
+    setCardNotice(null)
   }, [cardSaving])
 
   /**
@@ -980,8 +1375,9 @@ export default function App() {
           const result = await updateCard(draft, cardEditor)
           if (!result) return
           setStatus(`已保存卡片：${result.card.name}`)
+          await refreshCards()
         } else {
-          const result = await api.createCard({
+          await createCard({
             name: draft.name.trim(),
             role: draft.role.trim(),
             summary: draft.summary.trim(),
@@ -989,18 +1385,17 @@ export default function App() {
             body: draft.body,
             chapters: draft.chapters,
           })
-          setStatus(`已新建卡片：${result.card.name}`)
-          markHintDone('chatCapture')
         }
-        await refreshCards()
         setCardEditor(null)
+        setCardSeed(null)
+        setCardNotice(null)
       } catch (error) {
         setCardFormError(error instanceof Error ? error.message : '保存卡片失败')
       } finally {
         setCardSaving(false)
       }
     },
-    [cardEditor, cardSaving, refreshCards, updateCard],
+    [cardEditor, cardSaving, refreshCards, updateCard, createCard],
   )
 
   /** 另存为新卡：前端唯一的「改名」路径——文件名是实体 ID，不跟着显示名跑。 */
@@ -1010,7 +1405,7 @@ export default function App() {
       setCardSaving(true)
       setCardFormError(null)
       try {
-        const result = await api.createCard({
+        const result = await createCard({
           name: draft.name.trim(),
           role: draft.role.trim(),
           summary: draft.summary.trim(),
@@ -1018,19 +1413,17 @@ export default function App() {
           body: draft.body,
           chapters: draft.chapters,
         })
-        await refreshCards()
         setCardEditor(null)
-        setStatus(`已另存为新卡：${result.card.name}`)
-        markHintDone('chatCapture')
+        setCardSeed(null)
+        setCardNotice(null)
+        setStatus(`已另存为新卡：${result.name}`)
       } catch (error) {
-        setCardFormError(
-          error instanceof Error ? `${error.message}（另存请先改个名字）` : '另存失败',
-        )
+        setCardFormError(error instanceof Error ? `${error.message}（换一个名字再试）` : '另存失败')
       } finally {
         setCardSaving(false)
       }
     },
-    [cardSaving, refreshCards],
+    [cardSaving, createCard],
   )
 
   /**
@@ -1038,14 +1431,18 @@ export default function App() {
    * 勾选状态必须在这里当场摘掉：等下一次 refreshCards 兜底太晚，
    * 中间任何一次生成都会把一张已经不存在的卡当成"幽灵设定"注入。
    */
+  /**
+   * 删除卡片。返回 true 表示真的删了（不是点了取消或接口失败），
+   * 故事板据此决定要不要清掉当前选中的人物。
+   */
   const removeCard = useCallback(
-    async (card: api.CardRecord) => {
+    async (card: api.CardRecord): Promise<boolean> => {
       if (
         !window.confirm(
           `删除卡片「${card.name}」？\n会移进 studio/cards/.trash/，需要时可以手动找回。`,
         )
       ) {
-        return
+        return false
       }
 
       try {
@@ -1056,8 +1453,10 @@ export default function App() {
         )
         await refreshCards()
         setStatus(`已移入回收站：${result.trashedTo}`)
+        return true
       } catch (error) {
         setBanner({ type: 'error', text: error instanceof Error ? error.message : '删除卡片失败' })
+        return false
       }
     },
     [refreshCards],
@@ -1067,7 +1466,7 @@ export default function App() {
   const talkAboutCard = useCallback(
     (card: api.CardRecord) => {
       if (!pickedCards.includes(card.file)) {
-        if (pickedCards.length >= api.MAX_PROMPT_CARDS) {
+        if (selectedCardsRef.current.length >= api.MAX_PROMPT_CARDS) {
           setBanner({
             type: 'warn',
             text: `一次最多带 ${api.MAX_PROMPT_CARDS} 张设定，这次没有替你勾选「${card.name}」`,
@@ -1078,6 +1477,7 @@ export default function App() {
         }
       }
 
+      setWorkspaceView('write')
       setCopilotTab('chat')
       setChatSeed((prev) => ({
         id: (prev?.id ?? 0) + 1,
@@ -1128,7 +1528,7 @@ export default function App() {
 
       const opened = await loadFile(result.file)
       if (opened) {
-        setSidebarTab('cards')
+        setSidebarTab('files')
         selectFirstParagraph()
       }
 
@@ -1137,8 +1537,9 @@ export default function App() {
         text:
           result.skipped.length > 0
             ? `演示已载入；${result.skipped.length} 个同名文件已跳过（没有覆盖）`
-            : '演示已载入：第一段已选中，勾一张卡就能点生成',
+            : '演示已载入：第一段已选中；到「人物」勾一张卡，再回来点生成',
       })
+      emitTourEvent('demo-loaded')
     } catch (error) {
       setBanner({ type: 'error', text: error instanceof Error ? error.message : '载入演示失败' })
     } finally {
@@ -1172,11 +1573,7 @@ export default function App() {
         setDoc('')
         setDirty(false)
         setSelection(null)
-        setSnapshot(null)
-        setCandidate('')
-        setCandidateMode(null)
-        setCandidateError(null)
-        setTruncated(false)
+        clearCandidate()
         editorRef.current?.replaceAll('')
       }
 
@@ -1192,7 +1589,80 @@ export default function App() {
     } finally {
       setDemoBusy(false)
     }
-  }, [demoBusy, refreshFiles, refreshCards, refreshDemo])
+  }, [demoBusy, refreshFiles, refreshCards, refreshDemo, clearCandidate])
+
+  /**
+   * 生成完即时核对：拿候选段 × 本次带入的卡跑一次一致性检查。
+   * 全用 ref 读最新值，依赖为空所以引用稳定；token 对不上（中途又生成了）就丢弃结果。
+   * 任何失败都静默回 idle——核对是加分项，不能挡生成主流程。
+   */
+  const runCandidateCheck = useCallback(async (token: number): Promise<void> => {
+    const cards = selectedCardsRef.current
+    if (cards.length === 0) return
+    const content = candidateRef.current
+    if (!content.trim()) return
+
+    setCandidateCheck({ status: 'checking' })
+    try {
+      const result = await api.checkCandidate({
+        content,
+        file: activeFileRef.current ?? undefined,
+        cards: cards.map(({ name, role, summary }) => ({ name, role, summary })),
+      })
+      if (token !== generationTokenRef.current) return
+      setCandidateCheck({ status: 'done', summary: result.summary, text: result.text })
+    } catch {
+      if (token !== generationTokenRef.current) return
+      setCandidateCheck({ status: 'idle' })
+    }
+  }, [])
+
+  /**
+   * 生成完扫新实体：拿候选段 × 全库卡片名，找出值得建卡但还没建的人物/设定。
+   * 与一致性核对并行触发，各占一个并发槽；token 对不上就丢弃；失败静默。
+   */
+  const runDetectNewEntities = useCallback(async (token: number): Promise<void> => {
+    const content = candidateRef.current
+    if (!content.trim()) return
+
+    setCandidateNewEntities({ status: 'detecting' })
+    try {
+      const result = await api.detectNewEntities({
+        content,
+        existingNames: cardsRef.current.map((card) => card.name),
+      })
+      if (token !== generationTokenRef.current) return
+      setCandidateNewEntities({ status: 'done', entities: result.entities })
+    } catch {
+      if (token !== generationTokenRef.current) return
+      setCandidateNewEntities({ status: 'idle' })
+    }
+  }, [])
+
+  /**
+   * 生成完检查卡片状态：拿候选段 × 本次带入的卡（含当前 status），判断哪些卡的状态
+   * 字段跟不上剧情了。与一致性核对串行（在 B1 完成后触发），避免 B1+B2+B3 同时占满
+   * 并发槽；token 对不上就丢弃；失败静默。
+   */
+  const runStatusSuggest = useCallback(async (token: number): Promise<void> => {
+    const cards = selectedCardsRef.current
+    if (cards.length === 0) return
+    const content = candidateRef.current
+    if (!content.trim()) return
+
+    setCandidateStatusSuggest({ status: 'checking' })
+    try {
+      const result = await api.suggestStatusUpdates({
+        content,
+        cards: cards.map(({ name, role, summary, status }) => ({ name, role, summary, status })),
+      })
+      if (token !== generationTokenRef.current) return
+      setCandidateStatusSuggest({ status: 'done', updates: result.updates })
+    } catch {
+      if (token !== generationTokenRef.current) return
+      setCandidateStatusSuggest({ status: 'idle' })
+    }
+  }, [])
 
   const generate = useCallback(async () => {
     if (!activeFile || !selection || !selection.text.trim()) {
@@ -1214,15 +1684,16 @@ export default function App() {
     const docAtGenerate = docRef.current
     const token = generationTokenRef.current + 1
     generationTokenRef.current = token
-    const runMode = modeRef.current
 
     setSnapshot({ from, to, doc: docAtGenerate })
     setCandidate('')
-    setCandidateMode(runMode)
+    candidateRef.current = ''
     setCandidateError(null)
     setTruncated(false)
+    setCandidateCheck({ status: 'idle' })
     setGenerating(true)
     setStatus('正在生成…')
+    emitTourEvent('generated')
 
     const controller = new AbortController()
     abortRef.current = controller
@@ -1234,7 +1705,6 @@ export default function App() {
     try {
       await api.streamGenerate(
         {
-          mode: runMode,
           selection: selection.text,
           before,
           after,
@@ -1246,8 +1716,12 @@ export default function App() {
           if (token !== generationTokenRef.current) return
 
           if (event.type === 'delta') {
-            // 纯字符串拼接，不插任何分隔符
-            setCandidate((prev) => prev + event.text)
+            // 纯字符串拼接，不插任何分隔符；同步写 ref 供生成完即时核对读取
+            setCandidate((prev) => {
+              const next = prev + event.text
+              candidateRef.current = next
+              return next
+            })
           } else if (event.type === 'truncated') {
             truncatedFlag = true
             setTruncated(true)
@@ -1262,6 +1736,15 @@ export default function App() {
           } else if (event.type === 'done') {
             setGenerating(false)
             setStatus(truncatedFlag ? '生成中断，等待处理' : '生成完成，等待接受')
+            // 生成完即时核对设定：本次带了卡才核对，失败静默，不阻塞接受；
+            // 核对完成后串行触发状态检查（B3），避免三个调用同时占满并发槽
+            if (selectedCardsRef.current.length > 0) {
+              void runCandidateCheck(token).finally(() => {
+                void runStatusSuggest(token)
+              })
+            }
+            // 同时扫一遍新人物/设定：与核对并行，失败静默
+            void runDetectNewEntities(token)
           } else if (event.type === 'error') {
             setCandidateError(event.message ?? '生成失败')
             setTruncated(false)
@@ -1283,7 +1766,28 @@ export default function App() {
         setGenerating(false)
       }
     }
-  }, [activeFile, selection, instruction, generating, accepting, restoring, selectedCards])
+  }, [activeFile, selection, instruction, generating, accepting, restoring, selectedCards, runCandidateCheck, runDetectNewEntities, runStatusSuggest])
+
+  // Ctrl/Cmd+Enter：选完直接生成，不用把视线从正文挪到右栏。
+  // 弹层与探讨区里不接管这个组合键，那里有自己的输入语义。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return
+      if (!selection || !selection.text.trim()) return
+      const target = event.target as HTMLElement | null
+      if (
+        target?.closest(
+          '.chat-panel, .card-editor, .candidate-input, .shortcuts-card, .history-drawer, .history-modal',
+        )
+      ) {
+        return
+      }
+      event.preventDefault()
+      void generate()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [generate, selection])
 
   const accept = useCallback(async () => {
     if (
@@ -1362,12 +1866,9 @@ export default function App() {
       setDoc(applied)
       setDirty(false)
       setSelection(null)
-      setSnapshot(null)
-      setCandidate('')
-      setCandidateMode(null)
-      setCandidateError(null)
-      setTruncated(false)
+      clearCandidate()
       setStatus(`已写入 ${fileAtAccept}`)
+      emitTourEvent('accepted')
 
       await refreshFiles()
       if (historyOpen) await refreshHistory(fileAtAccept)
@@ -1394,16 +1895,13 @@ export default function App() {
     refreshHistory,
     loadFile,
     writeWithConflictPrompt,
+    clearCandidate,
   ])
 
   const discard = useCallback(() => {
-    setCandidate('')
-    setCandidateMode(null)
-    setCandidateError(null)
-    setSnapshot(null)
-    setTruncated(false)
+    clearCandidate()
     setStatus('已丢弃候选内容')
-  }, [])
+  }, [clearCandidate])
 
   const openHistory = useCallback(() => {
     if (!activeFile || savingRef.current) return
@@ -1479,10 +1977,7 @@ export default function App() {
       setDoc(historyPreview.content)
       setDirty(false)
       setSelection(null)
-      setSnapshot(null)
-      setCandidate('')
-      setCandidateError(null)
-      setTruncated(false)
+      clearCandidate()
       setStatus(`已恢复历史版本；恢复前内容已备份为 ${result.backup}`)
 
       await refreshFiles()
@@ -1504,6 +1999,7 @@ export default function App() {
     accepting,
     refreshFiles,
     refreshHistory,
+    clearCandidate,
   ])
 
   useEffect(() => {
@@ -1516,48 +2012,118 @@ export default function App() {
   const selectedLength = selection?.text.length ?? 0
   const canAccept = Boolean(candidate) && !generating && !saving && !accepting
 
+  /** 切到基础版会卸载专业版界面：有未保存修改时先说清楚，不能悄悄丢。 */
+  const switchToBasic = () => {
+    if (
+      dirtyRef.current &&
+      !window.confirm('当前正文还有未保存的修改。切到基础版会离开这个界面，未保存的改动会丢失。继续？')
+    ) {
+      return
+    }
+    onOpenBasic()
+  }
+
   return (
     <div className={focusMode ? 'app focus' : 'app'}>
+      <div className="ef-tri" aria-hidden>
+        <i />
+        <i />
+        <i />
+      </div>
       <header className="topbar">
         <div className="brand">
-          Writing Studio <span className="brand-ver">V3</span>
+          Writing Studio <span className="brand-ver">专业版</span>
         </div>
-        <div className="topbar-file">
-          {activeFile ?? '未打开文件'}
-          {dirty && <span className="dirty-dot">未保存 · Ctrl+S</span>}
-        </div>
+        <button
+          type="button"
+          className="btn ghost basic-switch"
+          onClick={switchToBasic}
+          title="回到基础版：不写文件，直接进入一个故事"
+        >
+          ← 基础版
+        </button>
         <div className="topbar-spacer" />
-        <label className="mode-picker" title="切换生成策略；文学重构以外的模式不套用四维法则">
-          <span className="mode-picker-label">工作模式</span>
+        <label
+          className="style-picker"
+          title="文风只影响语言特征。默认文风读 workspace/style.md 与 style/；选中具体文风后以 style-profiles/<名字>/ 为准。切换后下一次生成立即生效。"
+        >
+          <span className="style-picker-label">文风</span>
           <select
-            className="mode-select"
-            value={mode}
-            disabled={generating || accepting || restoring}
-            onChange={(event) => {
-              const next = event.target.value
-              if (!api.isWorkMode(next)) return
-              setMode(next)
-              try {
-                window.localStorage.setItem(MODE_STORAGE_KEY, next)
-              } catch {
-                // 存不下就只在本次会话生效
-              }
-            }}
+            className="style-select"
+            value={styleCatalog?.active ?? 'default'}
+            disabled={!styleCatalog || styleSaving || generating}
+            onChange={(event) => void changeStyle(event.target.value)}
           >
-            {api.WORK_MODES.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
+            {!styleCatalog && <option value="default">读取中…</option>}
+            {styleCatalog && (
+              <>
+                <option value="default">
+                  {styleCatalog.default.source === 'manual'
+                    ? '默认 · 手动覆盖'
+                    : `默认 · ${styleCatalog.default.chars} 字`}
+                </option>
+                {styleCatalog.profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.id} · {profile.chars} 字
+                  </option>
+                ))}
+                {/* 选中的文风目录被删掉时，仍然把它显示出来，不让下拉框偷偷跳回默认 */}
+                {styleCatalog.active !== 'default' &&
+                  !styleCatalog.profiles.some((profile) => profile.id === styleCatalog.active) && (
+                    <option value={styleCatalog.active}>{styleCatalog.active}（文件缺失）</option>
+                  )}
+              </>
+            )}
           </select>
         </label>
-        <button
-          className={focusMode ? 'btn ghost active' : 'btn ghost'}
-          onClick={() => setFocusMode((prev) => !prev)}
-          title={'收起左右两栏，只留正文（Ctrl+\\，Esc 退出）'}
-        >
-          {focusMode ? '退出专注' : '专注模式'}
-        </button>
+        <nav className="view-switch" role="group" aria-label="工作区">
+          <button
+            type="button"
+            aria-pressed={workspaceView === 'write'}
+            className={workspaceView === 'write' ? 'view-tab active' : 'view-tab'}
+            onClick={() => setWorkspaceView('write')}
+            title="正文、候选与 AI 探讨"
+          >
+            写故事
+          </button>
+          <button
+            type="button"
+            aria-pressed={workspaceView === 'cast'}
+            className={workspaceView === 'cast' ? 'view-tab active' : 'view-tab'}
+            onClick={() => setWorkspaceView('cast')}
+            title="人物与设定卡：查看档案、挂章节、勾选注入"
+          >
+            人物
+          </button>
+          <button
+            type="button"
+            aria-pressed={workspaceView === 'relations'}
+            className={workspaceView === 'relations' ? 'view-tab active' : 'view-tab'}
+            onClick={() => setWorkspaceView('relations')}
+            title="人物关系网：看谁和谁有什么关系，讨论并扩写剧情"
+          >
+            关系
+          </button>
+          <button
+            type="button"
+            aria-pressed={workspaceView === 'play'}
+            className={workspaceView === 'play' ? 'view-tab active' : 'view-tab'}
+            onClick={() => setWorkspaceView('play')}
+            title="生成一局脚本杀，或继续上次的故事"
+          >
+            试玩
+          </button>
+        </nav>
+        <ThemeToggle />
+        {workspaceView === 'write' && (
+          <button
+            className={focusMode ? 'btn ghost active' : 'btn ghost'}
+            onClick={() => setFocusMode((prev) => !prev)}
+            title={'收起左右两栏，只留正文（Ctrl+\\，Esc 退出）'}
+          >
+            {focusMode ? '退出专注' : '专注模式'}
+          </button>
+        )}
         {/* 不脏的时候它不是"可点的按钮"，只是一块灰——干脆不占位置 */}
         {dirty && (
           <button
@@ -1579,16 +2145,17 @@ export default function App() {
         </div>
       )}
 
-      <main className="layout">
+      <main className="layout" hidden={workspaceView !== 'write'}>
         <Sidebar
           tab={sidebarTab}
           onTabChange={setSidebarTab}
           files={files}
           activeFile={activeFile}
-          filesLoading={saving}
+          filesLoading={filesLoading}
           onSelect={handleSelect}
           onCreate={() => void createFile()}
           onRenameFile={renameFile}
+          onDeleteFile={(name) => void deleteFile(name)}
           outline={outline}
           outlineLoading={outlineLoading}
           outlineError={outlineError}
@@ -1604,7 +2171,7 @@ export default function App() {
             }
             // 再点同一个计数＝取消过滤；切到别的章节＝直接换过去
             setCardsFilter((prev) => (prev === file ? null : file))
-            setSidebarTab('cards')
+            setWorkspaceView('cast')
           }}
           cards={cards}
           cardsLoading={cardsLoading}
@@ -1639,22 +2206,48 @@ export default function App() {
             <div className="panel-head-left">
               <span className="panel-title">{activeFile ?? '正文'}</span>
               {activeFile && (
-                <button
-                  className="btn tiny ghost"
-                  onClick={openHistory}
-                  disabled={generating || saving || accepting}
-                  title="查看并恢复自动保存的历史版本"
-                >
-                  历史版本
-                </button>
+                <>
+                  <button
+                    className="btn tiny ghost"
+                    onClick={captureSelectionAsCard}
+                    disabled={!selection || generating || accepting || restoring || cardExtracting}
+                    title={
+                      selection
+                        ? '把正文里选中的一段摘成卡片，AI 先拆字段再预填，自动挂到当前章'
+                        : '先在正文里选中一段人物描写或设定'
+                    }
+                  >
+                    {cardExtracting ? '拆解中…' : '存为卡片'}
+                  </button>
+                  <button
+                    className="btn tiny ghost"
+                    onClick={openHistory}
+                    disabled={generating || saving || accepting}
+                    title="查看并恢复自动保存的历史版本"
+                  >
+                    历史版本
+                  </button>
+                </>
               )}
             </div>
             <span className="panel-meta">
               {charCount} 字符{selectedLength > 0 ? ` · 选中 ${selectedLength}` : ''}
             </span>
           </div>
+          {activeFile && chapterSettingCards.length > 0 && (
+            <div className="chapter-setting">
+              <span className="chapter-setting-label">本章设定</span>
+              <div className="chapter-setting-list">
+                {chapterSettingCards.map((card) => (
+                  <span key={card.file} className="chapter-setting-item" title={card.summary}>
+                    <b>{card.name}</b>：{card.summary}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {activeFile ? (
-            <div className="editor-wrap">
+            <div className="editor-wrap" data-tour="editor">
               <Editor
                 ref={editorRef}
                 value={doc}
@@ -1677,14 +2270,15 @@ export default function App() {
                   <>
                     <button
                       className="btn primary welcome-action"
+                      data-tour="demo-load"
                       onClick={() => void loadDemoSandbox()}
                       disabled={demoBusy}
                     >
                       {demoBusy ? '正在准备…' : '一键载入演示沙盒'}
                     </button>
                     <p className="welcome-hint">
-                      1 篇示例正文 + 2 张人物卡。载入后第一段已选中——勾一张卡、点生成，
-                      就能看见设定怎么进正文。
+                      1 篇示例正文 + 2 张人物卡。载入后第一段已选中——到「人物」勾一张卡、
+                      回到这里点生成，就能看见设定怎么进正文。
                     </p>
                   </>
                 )}
@@ -1698,8 +2292,6 @@ export default function App() {
         </section>
 
         <CopilotPanel
-          mode={mode}
-          candidateMode={candidateMode}
           hasSelection={selectedLength > 0}
           selectionLength={selectedLength}
           selectionText={selection?.text ?? ''}
@@ -1707,17 +2299,23 @@ export default function App() {
           file={activeFile}
           instruction={instruction}
           selectedCards={selectedCards}
+          autoCardFiles={autoCardFiles}
           tab={copilotTab}
           onTabChange={setCopilotTab}
           chatSeed={chatSeed}
           chapterHint={chapterHint}
           onPickChapterCards={pickChapterCards}
           onDismissChapterHint={dismissChapterHint}
-          onRemoveCard={(file) => setPickedCards((prev) => prev.filter((item) => item !== file))}
+          onRemoveCard={removeEffectiveCard}
           onCreateCard={createCard}
           chapterOptions={chapterOptions}
           onInstructionChange={setInstruction}
           candidate={candidate}
+          candidateCheck={candidateCheck}
+          candidateNewEntities={candidateNewEntities}
+          onSaveDetectedEntity={saveDetectedEntity}
+          candidateStatusSuggest={candidateStatusSuggest}
+          onApplyStatusSuggest={applyStatusSuggest}
           onCandidateChange={setCandidate}
           diffBase={diffBase}
           generating={generating}
@@ -1733,6 +2331,65 @@ export default function App() {
           onDiscard={discard}
         />
       </main>
+
+      <CastWorkspace
+        active={workspaceView === 'cast'}
+        cards={cards}
+        loading={cardsLoading}
+        error={cardsError}
+        selectedCards={new Set(pickedCards)}
+        onToggleCard={toggleCard}
+        onRefresh={() => void refreshCards()}
+        onCreate={openCreateCard}
+        onEdit={openEditCard}
+        onDelete={(card) => void removeCard(card)}
+        onTalk={talkAboutCard}
+        chapterTitles={chapterTitles}
+        activeFile={activeFile}
+        onToggleChapter={(card) => void toggleChapterLink(card)}
+        filterChapter={cardsFilter}
+        onClearFilter={() => setCardsFilter(null)}
+        demoLoaded={Boolean(demo?.loaded)}
+        demoBusy={demoBusy}
+        onClearDemo={() => void clearDemoSandbox()}
+      />
+
+      <PlayHub
+        active={workspaceView === 'play'}
+        hasApiKey={hasApiKey}
+        onOpenWorkbench={(sessionId) => {
+          setPlayEntrySessionId(sessionId ?? null)
+          setPlayOpen(true)
+        }}
+      />
+
+      <Suspense fallback={null}>
+        <Storyboard
+          active={workspaceView === 'relations'}
+          cards={cards}
+          cardsLoading={cardsLoading}
+          hasApiKey={hasApiKey}
+          chapterOptions={chapterOptions}
+          activeFile={activeFile}
+          activeDirty={dirty}
+          onCreateCardApi={createCard}
+          onCreateCard={openCreateCard}
+          onEditCard={openEditCard}
+          onDeleteCard={removeCard}
+          onOpenChapter={(file) => {
+            setWorkspaceView('write')
+            void openChapterAt(file)
+          }}
+          onRefreshCards={() => void refreshCards()}
+          onContentWritten={(file) => {
+            void refreshFiles()
+            void refreshOutline()
+            // 只在这章没有未保存修改时自动重载；有改动就让故事板提示用户先处理，
+            // 绝不为了刷新界面丢掉写作区里的手稿。
+            if (file === activeFileRef.current && !dirtyRef.current) void loadFile(file)
+          }}
+        />
+      </Suspense>
 
       <footer className="statusbar">
         <span className="statusbar-left">{status}</span>
@@ -1771,10 +2428,11 @@ export default function App() {
       )}
 
       <CardForm
-        key={
-          cardEditor === null ? 'closed' : cardEditor === 'create' ? 'create' : cardEditor.file
-        }
+        key={cardEditor === null ? 'closed' : `card-${cardFormSeq}`}
         target={cardEditor}
+        seed={cardSeed}
+        notice={cardNotice}
+        defaultChapter={cardEditor === 'create' ? activeFile : null}
         chapterOptions={chapterOptions}
         busy={cardSaving}
         error={cardFormError}
@@ -1783,17 +2441,53 @@ export default function App() {
         onClose={closeCardEditor}
       />
 
-      <InboxReader
-        item={inboxItem}
-        content={inboxContent}
-        loading={inboxOpenLoading}
-        error={inboxOpenError}
-        archiving={archiving}
-        onArchive={() => void archiveReport()}
-        onClose={closeReport}
-      />
+      {playOpen && (
+        <Suspense fallback={null}>
+          <PlayWorkbench
+            key={playEntrySessionId ?? 'library'}
+            onClose={() => {
+              setPlayOpen(false)
+              setPlayEntrySessionId(null)
+            }}
+            initialSessionId={playEntrySessionId ?? undefined}
+          />
+        </Suspense>
+      )}
 
-      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      {inboxItem && (
+        <Suspense fallback={null}>
+          <InboxReader
+            item={inboxItem}
+            content={inboxContent}
+            loading={inboxOpenLoading}
+            error={inboxOpenError}
+            archiving={archiving}
+            onArchive={() => void archiveReport()}
+            onClose={closeReport}
+          />
+        </Suspense>
+      )}
+
+      {shortcutsOpen && (
+        <ShortcutsDialog
+          onClose={() => setShortcutsOpen(false)}
+          onRestartTour={() => {
+            resetHints()
+            tour.restart()
+            setShortcutsOpen(false)
+          }}
+        />
+      )}
+
+      {tour.step && (
+        <Tour
+          step={tour.step}
+          index={tour.index}
+          total={tour.total}
+          onNext={tour.next}
+          onSkip={tour.skip}
+        />
+      )}
     </div>
   )
 }

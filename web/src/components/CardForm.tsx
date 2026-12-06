@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CARD_ROLE_FALLBACK, CARD_ROLE_PRESETS, type CardRecord } from '../api/client'
 
 export interface CardDraft {
@@ -14,12 +14,15 @@ interface CardFormProps {
   /** null = 关闭；'create' = 新建；CardRecord = 编辑这一张 */
   target: 'create' | CardRecord | null
   /**
-   * 新建时的预填。只在 target === 'create' 时生效。
-   * 父层用 key 重挂载灌初值，不用 effect 回写——那会把正在敲的字冲掉。
+   * 预填初值。target === 'create' 时全量生效；编辑已有卡时，seed 里非空的字段
+   * 会覆盖卡片原值（用于状态更新建议等场景）。父层用 key 重挂载灌初值，不用
+   * effect 回写——那会把正在敲的字冲掉。
    */
   seed?: CardDraft | null
   /** 预填的理由：告诉作者哪一行会被带进生成，为什么有些字段是空的 */
   notice?: string | null
+  /** 新建时默认挂上的章节：通常就是当前打开的这一章 */
+  defaultChapter?: string | null
   /** 大纲里的章节，按章节顺序；关联章节只能从这里选 */
   chapterOptions: Array<{ file: string; title: string }>
   busy: boolean
@@ -32,7 +35,9 @@ interface CardFormProps {
 
 const EMPTY: CardDraft = {
   name: '',
-  role: CARD_ROLE_PRESETS[0],
+  // 新建默认「设定」而不是「主角」：绝大多数卡先是一句设定，
+  // 默认主角会让卡片流里堆满没被确认过的主角。
+  role: '设定',
   summary: '',
   status: '',
   body: '',
@@ -42,9 +47,13 @@ const EMPTY: CardDraft = {
 const MAX_NAME = 40
 const MAX_SUMMARY = 600
 
-function toDraft(card: CardRecord | null, seed?: CardDraft | null): CardDraft {
+function toDraft(
+  card: CardRecord | null,
+  seed?: CardDraft | null,
+  defaultChapter?: string | null,
+): CardDraft {
   if (card) {
-    return {
+    const base: CardDraft = {
       name: card.name,
       role: card.role,
       summary: card.summary,
@@ -52,11 +61,28 @@ function toDraft(card: CardRecord | null, seed?: CardDraft | null): CardDraft {
       body: card.body,
       chapters: [...card.chapters],
     }
+    // 编辑模式下，seed 里非空的字段会覆盖——用于 B3 状态更新建议等预填场景。
+    // 只覆盖非空字段，避免 seed 的空值把卡片已有内容冲掉。
+    if (seed) {
+      if (seed.name) base.name = seed.name
+      if (seed.role) base.role = seed.role
+      if (seed.summary) base.summary = seed.summary
+      if (seed.status) base.status = seed.status
+      if (seed.body) base.body = seed.body
+      if (seed.chapters.length) base.chapters = [...seed.chapters]
+    }
+    return base
   }
-  if (seed) {
-    return { ...EMPTY, ...seed, chapters: [...seed.chapters] }
+
+  const draft = seed
+    ? { ...EMPTY, ...seed, chapters: [...seed.chapters] }
+    : { ...EMPTY, chapters: [] }
+
+  // 新建时默认挂到当前章：从正文/探讨里摘下来的卡，八成就是给这一章用的。
+  if (defaultChapter && draft.chapters.length === 0) {
+    draft.chapters = [defaultChapter]
   }
-  return { ...EMPTY, chapters: [] }
+  return draft
 }
 
 /**
@@ -72,6 +98,7 @@ export function CardForm({
   target,
   seed,
   notice,
+  defaultChapter,
   chapterOptions,
   busy,
   error,
@@ -80,9 +107,27 @@ export function CardForm({
   onClose,
 }: CardFormProps) {
   const card = target !== null && target !== 'create' ? target : null
-  const [draft, setDraft] = useState<CardDraft>(() => toDraft(card, seed))
+  const [draft, setDraft] = useState<CardDraft>(() => toDraft(card, seed, defaultChapter))
   const [chapterQuery, setChapterQuery] = useState('')
+  // 新建时把「状态 / 正传 / 章节」收起来；编辑已有卡或摘录带了正传时展开。
+  const [showMore, setShowMore] = useState(
+    () =>
+      Boolean(card) ||
+      Boolean(seed && (seed.status.trim() || seed.body.trim() || seed.chapters.length > 0)),
+  )
+  const initialRef = useRef(draft)
   const nameRef = useRef<HTMLInputElement>(null)
+
+  const dirty = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(initialRef.current),
+    [draft],
+  )
+
+  const requestClose = useCallback(() => {
+    if (busy) return
+    if (dirty && !window.confirm('卡片内容还没保存，确定放弃？')) return
+    onClose()
+  }, [busy, dirty, onClose])
 
   useEffect(() => {
     if (!target) return
@@ -124,11 +169,11 @@ export function CardForm({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.stopPropagation()
-      if (!busy) onClose()
+      requestClose()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [target, busy, onClose])
+  }, [target, requestClose])
 
   if (!target) return null
 
@@ -138,12 +183,7 @@ export function CardForm({
   const canSubmit = draft.name.trim().length > 0 && draft.summary.trim().length > 0 && !busy
 
   return (
-    <div
-      className="card-editor-backdrop"
-      onClick={() => {
-        if (!busy) onClose()
-      }}
-    >
+    <div className="card-editor-backdrop" onClick={requestClose}>
       <div
         className="card-editor"
         role="dialog"
@@ -156,26 +196,26 @@ export function CardForm({
             <div className="card-editor-title">
               {card ? '编辑卡片' : seed ? '沉淀为卡片' : '新建卡片'}
             </div>
-            <div className="card-editor-sub">
-              {card ? (
+            {card && (
+              <div className="card-editor-sub">
                 <code className="card-file">{card.file}</code>
-              ) : seed ? (
-                '来自探讨区摘录：只有「一句话设定」会被带进生成，正传只作存档'
-              ) : (
-                '文件名由名称自动派生；重名会被拒绝，不会覆盖已有的卡'
-              )}
-            </div>
+              </div>
+            )}
           </div>
-          <button className="history-close" onClick={onClose} disabled={busy} aria-label="关闭">
+          <button className="history-close" onClick={requestClose} disabled={busy} aria-label="关闭">
             ×
           </button>
         </header>
 
         <div className="card-editor-body">
           {notice && <div className="card-editor-notice">{notice}</div>}
+
           <div className="card-editor-grid">
             <label className="field">
-              <span className="field-label">名称</span>
+              <span className="field-label">
+                名称
+                <span className="field-count">必填</span>
+              </span>
               <input
                 ref={nameRef}
                 className="field-input"
@@ -198,7 +238,7 @@ export function CardForm({
                 value={draft.role}
                 maxLength={20}
                 disabled={busy}
-                placeholder="主角"
+                placeholder="设定 / 主角 / 配角"
                 onChange={(event) => set('role', event.target.value)}
               />
               <datalist id="card-role-presets">
@@ -208,25 +248,13 @@ export function CardForm({
                 <option value={CARD_ROLE_FALLBACK} />
               </datalist>
             </label>
-
-            <label className="field">
-              <span className="field-label">状态</span>
-              <input
-                className="field-input"
-                value={draft.status}
-                maxLength={20}
-                disabled={busy}
-                placeholder="在手 / 已死 / 失联"
-                onChange={(event) => set('status', event.target.value)}
-              />
-            </label>
           </div>
 
           <label className="field">
             <span className="field-label">
               一句话设定
               <span className="field-count">
-                {draft.summary.length}/{MAX_SUMMARY}
+                必填 · {draft.summary.length}/{MAX_SUMMARY}
               </span>
             </span>
             <textarea
@@ -236,131 +264,149 @@ export function CardForm({
               maxLength={MAX_SUMMARY}
               disabled={busy}
               placeholder={
-                seed
-                  ? '请用一句话精炼提炼其核心设定（禁止写入方法或示例）'
-                  : '六十七岁，右手三根手指没了，修表只用右手。'
+                seed ? '一句话提炼核心设定' : '六十七岁，右手三根手指没了，修表只用右手。'
               }
               onChange={(event) => set('summary', event.target.value)}
             />
-            <span className="field-hint">
-              生成与探讨都只带这一行。想让它生效的事，必须写在这里。
-            </span>
+            <span className="field-hint">生成与探讨只带这一行，要生效的事必须写在这里。</span>
           </label>
 
-          <label className="field">
-            <span className="field-label">
-              正传
-              <span className="field-count">{draft.body.length} 字</span>
-            </span>
-            <textarea
-              className="field-textarea card-editor-body-text"
-              rows={9}
-              value={draft.body}
-              disabled={busy}
-              placeholder="只给自己看的人物小传：来历、口癖、关系、改不掉的毛病。"
-              onChange={(event) => set('body', event.target.value)}
-            />
-            <span className="field-hint">只存档，不进提示词。要影响 AI，把关键事实挪到上面那行。</span>
-          </label>
+          <button
+            type="button"
+            className="card-editor-more"
+            onClick={() => setShowMore((value) => !value)}
+          >
+            {showMore ? '收起补充档案' : '补充档案（可选）：状态 / 正传 / 章节'}
+          </button>
 
-          <div className="field">
-            <span className="field-label">
-              关联章节
-              <span className="field-count">
-                {draft.chapters.length > 0 ? `已挂 ${draft.chapters.length} 章` : '未挂任何章节'}
-              </span>
-            </span>
-
-            {(draft.chapters.length > 0 || orphanChapters.length > 0) && (
-              <div className="chapter-chips">
-                {draft.chapters.map((file) => {
-                  const title = titleByFile.get(file)
-                  return (
-                    <span
-                      key={file}
-                      className={title ? 'chapter-chip' : 'chapter-chip orphan'}
-                      title={title ? file : `正文里已经没有这个文件：${file}`}
-                    >
-                      {title ?? `已失效 · ${file}`}
-                      <button
-                        type="button"
-                        onClick={() => toggleChapter(file)}
-                        disabled={busy}
-                        aria-label={`移除 ${title ?? file}`}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )
-                })}
-              </div>
-            )}
-
-            {chapterOptions.length === 0 ? (
-              <span className="field-hint">
-                还没有章节。大纲是从正文标题生成的——先在 workspace/ 里写一个带 # 标题的 .md。
-              </span>
-            ) : (
-              <>
+          {showMore && (
+            <>
+              <label className="field">
+                <span className="field-label">状态</span>
                 <input
-                  className="field-input chapter-picker-search"
-                  value={chapterQuery}
-                  onChange={(event) => setChapterQuery(event.target.value)}
-                  placeholder="搜索章节名…"
-                  spellCheck={false}
+                  className="field-input"
+                  value={draft.status}
+                  maxLength={20}
                   disabled={busy}
+                  placeholder="在手 / 已死 / 失联"
+                  onChange={(event) => set('status', event.target.value)}
                 />
-                <div className="chapter-picker">
-                  {visibleChapters.map((item) => {
-                    const checked = draft.chapters.includes(item.file)
-                    return (
-                      <label
-                        key={item.file}
-                        className={checked ? 'chapter-option checked' : 'chapter-option'}
-                        title={item.file}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={busy}
-                          onChange={() => toggleChapter(item.file)}
-                        />
-                        <span className="chapter-option-title">{item.title}</span>
-                      </label>
-                    )
-                  })}
-                  {visibleChapters.length === 0 && (
-                    <div className="chapter-option empty">没有匹配的章节</div>
-                  )}
-                </div>
-              </>
-            )}
+              </label>
 
-            <span className="field-hint">
-              挂上之后，大纲那一章会显示关联数；写这一章时能一键把这几张设定带进生成。
-            </span>
-          </div>
+              <label className="field">
+                <span className="field-label">
+                  正传
+                  <span className="field-count">{draft.body.length} 字</span>
+                </span>
+                <textarea
+                  className="field-textarea card-editor-body-text"
+                  rows={9}
+                  value={draft.body}
+                  disabled={busy}
+                  placeholder="只给自己看的人物小传：来历、口癖、关系、改不掉的毛病。"
+                  onChange={(event) => set('body', event.target.value)}
+                />
+                <span className="field-hint">只存档，不进提示词。</span>
+              </label>
+
+              <div className="field">
+                <span className="field-label">
+                  关联章节
+                  <span className="field-count">
+                    {draft.chapters.length > 0 ? `已挂 ${draft.chapters.length} 章` : '未挂任何章节'}
+                  </span>
+                </span>
+
+                {(draft.chapters.length > 0 || orphanChapters.length > 0) && (
+                  <div className="chapter-chips">
+                    {draft.chapters.map((file) => {
+                      const title = titleByFile.get(file)
+                      return (
+                        <span
+                          key={file}
+                          className={title ? 'chapter-chip' : 'chapter-chip orphan'}
+                          title={title ? file : `正文里已经没有这个文件：${file}`}
+                        >
+                          {title ?? `已失效 · ${file}`}
+                          <button
+                            type="button"
+                            onClick={() => toggleChapter(file)}
+                            disabled={busy}
+                            aria-label={`移除 ${title ?? file}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {chapterOptions.length === 0 && (
+                  <span className="field-hint">还没有章节：先在 workspace/ 写一个带 # 标题的 .md。</span>
+                )}
+                {chapterOptions.length > 0 && (
+                  <>
+                    <input
+                      className="field-input chapter-picker-search"
+                      value={chapterQuery}
+                      onChange={(event) => setChapterQuery(event.target.value)}
+                      placeholder="搜索章节名…"
+                      spellCheck={false}
+                      disabled={busy}
+                    />
+                    <div className="chapter-picker">
+                      {visibleChapters.map((item) => {
+                        const checked = draft.chapters.includes(item.file)
+                        return (
+                          <label
+                            key={item.file}
+                            className={checked ? 'chapter-option checked' : 'chapter-option'}
+                            title={item.file}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={busy}
+                              onChange={() => toggleChapter(item.file)}
+                            />
+                            <span className="chapter-option-title">{item.title}</span>
+                          </label>
+                        )
+                      })}
+                      {visibleChapters.length === 0 && (
+                        <div className="chapter-option empty">没有匹配的章节</div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
 
           {error && <div className="alert error compact">{error}</div>}
-
-          <div className="card-editor-note">
-            新建与编辑都会在写盘前自动快照（每张卡留最近 5 份）；只改章节关联不占快照额度。
-            删除是移进 <code>studio/cards/.trash/</code>，不是物理删除。
-          </div>
         </div>
 
         <footer className="card-editor-foot">
           {card && (
             <button
               className="btn ghost card-editor-dup"
-              onClick={() => onDuplicate(draft)}
+              onClick={() => {
+                // 名字没改就自动加「·副本」：否则这个按钮点下去必然撞重名。
+                const original = card.name.trim()
+                const current = draft.name.trim()
+                onDuplicate({
+                  ...draft,
+                  name: current === original ? `${current}·副本` : current,
+                })
+              }}
               disabled={busy || !canSubmit}
-              title="用当前内容另建一张卡（改名走这条路，不动原卡）"
+              title="用当前内容另建一张卡；名字没改会自动加「·副本」"
             >
               另存为新卡
             </button>
           )}
-          <button className="btn ghost" onClick={onClose} disabled={busy}>
+          <button className="btn ghost" onClick={requestClose} disabled={busy}>
             取消
           </button>
           <button className="btn primary" onClick={() => onSubmit(draft)} disabled={!canSubmit}>
