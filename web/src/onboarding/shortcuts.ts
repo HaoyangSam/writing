@@ -37,6 +37,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     ],
   },
   {
+    title: '生成',
+    items: [{ keys: ['Ctrl', 'Enter'], label: '用选中的正文生成候选' }],
+  },
+  {
     title: '探讨',
     items: [
       { keys: ['Enter'], label: '发送' },

@@ -4,7 +4,13 @@ import { SHORTCUTS } from './shortcuts'
  * 快捷键面板：纯前端、无依赖、无状态。
  * 只负责"列出来"，不认识任何业务——按键监听在 App 里，避免这个组件碰全局事件。
  */
-export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+interface ShortcutsDialogProps {
+  onClose: () => void
+  /** 重置引导与首现提示；不传则不显示入口 */
+  onRestartTour?: () => void
+}
+
+export function ShortcutsDialog({ onClose, onRestartTour }: ShortcutsDialogProps) {
   return (
     <div
       className="shortcuts-backdrop"
@@ -38,9 +44,16 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
-        <p className="shortcuts-foot">
-          输入框或正文里按 <kbd>?</kbd> 不会弹出这张表——那是你正在写的问号。
-        </p>
+        <div className="shortcuts-foot">
+          <span>
+            输入框或正文里按 <kbd>?</kbd> 不会弹出这张表——那是你正在写的问号。
+          </span>
+          {onRestartTour && (
+            <button type="button" className="shortcuts-restart" onClick={onRestartTour}>
+              重看新手引导
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

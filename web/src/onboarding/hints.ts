@@ -7,6 +7,7 @@
  * 注意：读写都做了 SSR 兜底，ChatPanel / CopilotPanel 会在渲染期直接读，
  * Node 里没有 localStorage，不能让它把整页渲染打挂。
  */
+import { readStorage, removeStorage, writeStorage } from '../lib/storage'
 
 export type HintId = 'chatCapture' | 'pickCards'
 
@@ -17,23 +18,8 @@ export const HINT_KEYS: Record<HintId, string> = {
   pickCards: 'writing.hint.pickCards',
 }
 
-function storage(): Storage | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage
-  } catch {
-    // 隐私模式下访问 localStorage 会抛，按"没存过"处理
-    return null
-  }
-}
-
 export function isHintDone(id: HintId): boolean {
-  const store = storage()
-  if (!store) return false
-  try {
-    return store.getItem(HINT_KEYS[id]) === 'done'
-  } catch {
-    return false
-  }
+  return readStorage(HINT_KEYS[id]) === 'done'
 }
 
 /**
@@ -41,26 +27,12 @@ export function isHintDone(id: HintId): boolean {
  * 写失败只影响这一次会话（下次还会提示），绝不向上抛：它不该打断保存卡片。
  */
 export function markHintDone(id: HintId): void {
-  const store = storage()
-  if (!store) return
-  try {
-    store.setItem(HINT_KEYS[id], 'done')
-  } catch {
-    // 配额满 / 隐私模式：忽略
-  }
+  writeStorage(HINT_KEYS[id], 'done')
 }
 
 /** 调试与「重看引导」用：把两条首现提示都恢复成未读 */
 export function resetHints(): void {
-  const store = storage()
-  if (!store) return
-  for (const key of Object.values(HINT_KEYS)) {
-    try {
-      store.removeItem(key)
-    } catch {
-      // 忽略
-    }
-  }
+  for (const key of Object.values(HINT_KEYS)) removeStorage(key)
 }
 
 /**

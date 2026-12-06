@@ -2,7 +2,46 @@
 
 本地优先的全品类 AI 写作工作台。正文是 `workspace/` 下的纯 Markdown 文件，AI 只产出候选内容，必须人工点「接受并写入」才会落盘。
 
-当前已跑通选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回，并接入风格提取/注入、版本历史、并发写盘保护与四种工作模式；长上下文记忆、防抄袭检测还没有做。
+当前已跑通选文件 → 编辑 → 选中文字 → 流式生成 → 接受写回，并接入风格提取/注入、版本历史、并发写盘保护、人物故事板与开局运行时；长局滚动摘要、主持人不泄底自检、会话软删与「提取设定卡」已补上，防抄袭检测还没有做。
+
+产品方向见 `docs/roadmap.md`：一条轨是让深度用户把工作台定制成自己的故事生产系统；另一条轨是让普通用户通过几轮对话，直接得到一局可参与、能实时影响走向的剧本杀或互动叙事。
+
+界面按用户分成两套，共用同一份本地数据：
+
+- **基础版（默认）**：全屏故事首页。两个内置故事点开即玩，或回答三个问题现场生成一局；只有大字号叙述、选择卡与自由输入，不出现文件、卡片、剧本等概念。角色名可以在开局前改，故事结束后可一键带进专业版。
+- **专业版**：顶部四个工作区——**写故事 / 人物 / 关系 / 试玩**。写故事保留正文、候选与 AI 探讨；人物页集中管理卡片并以整页展示档案；关系页是故事板；试玩页可以生成剧本、打开剧本库或继续上一局。P3 的「提取设定卡」MVP 也已接入故事桌。
+
+两套界面通过 `writing.uiMode` 记住上次选择，默认进入基础版。文档地图与下一步见 `docs/README.md`。
+
+## 一键启动（Windows）
+
+双击根目录的 `start.bat`，或在 PowerShell 里：
+
+```powershell
+.\start.ps1               # 开发模式：安装依赖、启动前后端、打开浏览器
+.\start.ps1 -Prod         # 构建后以生产模式启动（http://127.0.0.1:8787）
+.\start.ps1 -NoBrowser    # 不自动打开浏览器
+```
+
+首次运行会生成 `server/.env` 并打开记事本；填好 `DEEPSEEK_API_KEY` 后重新运行即可。需要 Node.js 20 或更高版本。
+
+## 快速上手（5 分钟）
+
+> 第一次打开会进基础版：直接点故事卡上的「开始这一局」就能玩。想写自己的小说，点右上角「专业版 →」；专业版左上角的「← 基础版」随时切回来。
+
+1. **先有正文**：在专业版空书架时点「一键载入演示沙盒」，或在左栏「文件」里新建一章。
+2. **改一段**：在中间正文里选中一段，右栏写一句要求（例如「更克制一点」），点「生成」。结果先出现在候选区，点「接受并写入」才会落盘。顶栏「文风」可以随时换一套（默认 / 冷硬悬疑 / 轻快日常），下一次生成立即生效。
+3. **建一张卡**（三条路，任选）：
+   - 在正文里选中一段人物描写，点正文顶部的「存为卡片」——名称、一句话设定、当前章节会自动预填；
+   - 在右栏「AI 探讨」里划选 AI 的回答，点浮出的「存为卡片」；
+   - 在顶栏「人物」页点「＋新建」，只填「名称 + 一句话设定」也能保存。
+4. **让卡生效**：保存后会自动勾选（最多 3 张）；只有勾选的卡会进下一次生成，而且只带「一句话设定」。正传只存档，不进提示词。
+5. **画人物关系**：点顶栏「关系」→ 选一个人物 → 拖动节点摆位置、在右侧加关系（旧友 / 债主 / 杀父之仇）→ 点「保存关系」。关系只有点保存才落盘。
+6. **把想法写成剧情**：在故事板右侧写一句「这段要发生什么」，点「生成剧情」，草稿可当场修改，再选择章节「追加到章末」。AI 不会自己写正文。
+7. **检查本章**：左栏「待审」→「检查本章」，后台拿本章正文对本章关联卡片找硬伤，报告只进待审区，不改正文。
+8. **直接玩一局**：点顶栏「试玩」→「打开剧本库」→「用对话生成一局」，回答题材/氛围/人数/时长/想扮演谁（可加禁忌），预览后点「接受并保存」，再选一个角色进入故事桌。
+
+记住三句话：**正文是唯一真相；AI 只出候选；卡片只送一句话设定。**
 
 ## 技术栈
 
@@ -22,9 +61,17 @@ writing/
 ├─ workspace/                 # 正文目录，唯一数据源，初始为空
 ├─ studio/                    # 策划资产与机器产物
 │  ├─ cards/                  # 卡片（+.history 快照 / .trash 回收站）
+│  ├─ playbooks/              # 剧本：<id>/playbook.json（运行时真相）+ playbook.md（可读导出）
+│  ├─ sessions/               # 会话：session.json + events.jsonl + transcript.md（+ guard.jsonl / .trash）
 │  ├─ jobs/                   # 推演任务记录，一个任务一个 JSON
 │  ├─ .inbox/                 # 待审报告（机器产物，只进这里）
 │  └─ reports/                # 已读归档：从 .inbox 移过来，不删除
+├─ docs/                      # 路线图、架构、引导设计与历史归档
+├─ samples/                   # 本地语料（默认不进 Git）
+├─ style/                     # 当前生效的文风副本（生成时注入）
+├─ style-profiles/            # 多套文风源文件，按题材切换（默认不进 Git）
+├─ scripts/                   # 风格提取与分析脚本
+├─ start.bat / start.ps1      # 一键启动（Windows）
 ├─ server/
 │  ├─ .env                    # API Key、端口、workspace 路径（不入库）
 │  └─ src/
@@ -36,7 +83,9 @@ writing/
 │     ├─ routes/chat.ts       # SSE 多轮探讨，同样不碰文件系统
 │     ├─ services/chat.ts     # 探讨人格、上下文裁剪与留头留尾策略
 │     ├─ services/sse.ts      # 心跳、断开检测、收尾，两条流共用
-│     ├─ services/prompts.ts  # 四种工作模式、各自的 Prompt 与人物设定注入
+│     ├─ services/prompts.ts  # 统一的改写/扩写提示词与人物设定注入
+│     ├─ services/storyboard.ts # 故事板读写：节点位置、带标签的关系、死链清理
+│     ├─ routes/storyboard.ts # 故事板 GET / PUT（只有点保存才落盘）
 │     ├─ services/cards.ts    # 卡片 front-matter 解析、序列化与排序
 │     ├─ routes/cards.ts      # 卡片读取/新建/编辑/软删（用户点击触发，非 AI 写盘）
 │     ├─ services/cardStore.ts # 卡片原子写、改前快照（5 份）、删除进回收站（50 个）
@@ -49,13 +98,18 @@ writing/
 │     ├─ routes/jobs.ts       # 建任务 / 列表 / 取消
 │     ├─ routes/inbox.ts      # 待审列表 / 读报告 / 归档
 │     ├─ services/history.ts  # 覆盖前自动快照、历史列表/读取/清理
+│     ├─ services/playbooks.ts # 剧本净化、原子写、列表/读取/软删、Markdown 导出
+│     ├─ services/storyPrompts.ts # 开局草稿、主持人回合与提取设定卡的 JSON 提示词
+│     ├─ services/sessions.ts # 会话状态、补丁白名单、事件流、回滚、逐字稿、提取设定卡
+│     ├─ routes/playbooks.ts  # 草稿生成（不写盘）/ 接受落盘 / 列表 / 软删
+│     ├─ routes/sessions.ts   # 开局 / 行动 / 回滚 / 逐字稿 / 提取设定卡
 │     └─ services/deepseek.ts # SDK 封装、流式收帧、一次性补全、错误归一化
 ├─ web/
 │  ├─ vite.config.ts          # dev 代理，生产由后端同源托管
 │  └─ src/
 │     ├─ App.tsx              # 弹性三栏、生成/接受状态机、历史恢复、推演轮询、专注模式
 │     ├─ api/client.ts        # 唯一 API 出口与 SSE 解析
-│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / CardStream / CardForm / HistoryPanel / InboxPanel / InboxReader
+│     └─ components/          # Sidebar / FileList / OutlineTree / Editor / CopilotPanel / ChatPanel / CardStream / CardForm / HistoryPanel / InboxPanel / InboxReader / play/
 ├─ .env.example               # 配置模板
 └─ package.json               # workspaces 根
 ```
@@ -106,6 +160,12 @@ chapters:
 
 卡片的增删改查都在左栏卡片流里：`＋新建` 与展开后的 `编辑 / 和它聊聊 / 删除`。编辑器是**覆盖层**，不是内联——232px 装不下一份能写正传的表单；覆盖层用 `fixed` 定位，专注模式下同样可用，`Esc` 关闭。
 
+表单按「先能用、再补全」组织：**名称 + 一句话设定**是唯一的必填项；状态、正传、关联章节收在「补充档案（可选）」里，新建时默认收起。新建卡的默认角色是「设定」，并**默认关联当前打开的这一章**——从正文或探讨里摘下来的卡，八成就是给这一章用的，不需要再去章节列表里找一遍。保存后如果还没带满 3 张，卡片会**自动勾选**，状态栏会说明它已经进入下一次生成；带满时则明确提示「这次没有自动勾选」。表单有未保存改动时，点遮罩、按 `Esc` 或点取消都会先确认，不会静默丢掉草稿。
+
+「另存为新卡」是换文件名的唯一路径：名字没改时自动加「·副本」，避免点一次必然撞一次重名；改过名字则用你改的名字。改名只影响显示名，文件名仍是实体 ID，表单里会直接写出当前文件名。
+
+正文顶部还有一个「存为卡片」：在正文里选中一段人物描写或设定，点它就会打开同一张表单，按纯规则预填名称与一句话设定，并默认挂到当前章。它和探讨区划词存卡共用同一套 `cardCapture` 规则。
+
 编辑走和正文同一套乐观锁：`PUT` 必填 `expectedMtime`，别人改过就 409，前端问一句才 `force` 覆盖。写盘前自动快照，每张卡留最近 **5** 份（`studio/cards/.history/<卡名>/`）；快照失败即中止写入——宁可这次改不成，也不能在没有退路时覆盖。
 
 删除是**软删**：移进 `studio/cards/.trash/`，保留最近 50 个，不物理删除。删成功后勾选状态当场摘掉，不会出现"卡已经没了、生成时还在注入幽灵设定"。改 `name` 只改显示名，**文件名不动**（文件名是实体 ID）；真要换文件名走「另存为新卡」。
@@ -144,7 +204,48 @@ chapters:
 
 § 审校与导出暂时没有入口，后续以覆盖层形式叠在中间栏上，不新增页面。
 
-完整规划见 `docs/writing-studio.md`。
+完整规划见 `docs/writing-studio.md`；产品方向与「可玩的故事」路线见 `docs/roadmap.md`。
+
+## 开局与故事桌（单局可玩）
+
+顶栏「开局」打开覆盖层，不新增页面路由。整条链路是「生成草稿 → 人工接受 → 落盘 → 选角开局」。
+
+### 第一次：五步生成一份剧本
+
+1. 点「用对话生成一局」，依次回答题材、氛围、同台人数、目标时长、你想扮演谁与禁忌。每一步只问一件事，也可以自己写。
+2. 后端一次性生成草稿：世界、3–5 个场景、角色（公开信息 / 秘密 / 目标 / 随身）、6–10 条线索、至少两个结局、主持人守则。
+3. 草稿只存在于内存与预览层，**不写盘**。预览默认只显示玩家可见信息，秘密与结局收在「主持人信息」折叠里，避免开局前剧透。
+4. 点「接受并保存」才写入 `studio/playbooks/<id>/`：
+   - `playbook.json`：运行时唯一真相；
+   - `playbook.md`：人类可读导出（含秘密与结局，玩家勿读）。
+5. 删除剧本＝移进 `studio/playbooks/.trash/`，不物理删除。已经开过的局记录仍在，但缺少剧本后无法继续。
+
+### 每一局：故事桌
+
+- 选一个角色进入；其余角色由 AI 主持人扮演。你是故事里的人，不是旁观者。
+- 每回合：你写行动 → 主持人按「当前场景 + 已知线索 + 你可见的信息」裁决 → 返回叙述、NPC 对话、2–4 条建议行动，以及一个**结构化状态补丁**。
+- 补丁在服务端过白名单后才合并：场景、地点、新线索、关系值、标记、随身物品、是否结束。模型不认识的字段一律丢弃，`turn` 只由服务端递增。
+- 每回合自动写 `studio/sessions/<id>/`：
+  - `session.json`：当前状态 + 开局快照；
+  - `events.jsonl`：追加式事件流，每行带 `stateBefore / stateAfter`；
+  - `transcript.md`：人可读逐字稿。
+- 支持「回滚上一回合」（恢复 `stateBefore` 并删掉最后一行事件）、「导出逐字稿」（下载 Markdown）、刷新页面续玩。已结束的局不能再行动，但仍可导出。
+- 会话列表可以「删除」单局记录：整个目录移进 `studio/sessions/.trash/`，剧本与卡片不受影响。
+- **提取设定卡（P3 MVP）**：故事桌点「提取设定卡」，主持人读本局逐字稿，提炼最多 4 张人物 / 设定草稿。草稿只在弹层里，可勾选、可改名称 / 角色 / 一句话设定 / 档案；点「保存选中卡片」才逐张走 `POST /api/cards` 写入 `studio/cards/`。取消或关闭不会留下任何文件。
+
+### 长局与不泄底
+
+- **上下文裁剪**：主持人只看「当前场景 + 它的可达场景」的完整说明；线索只有已发现或就在当前场景时给全文，其余只留标题。稳定内容排在提示词前面，便于复用 DeepSeek 的前缀缓存。
+- **滚动摘要**：原文窗口为最近 6 回合；更早的回合攒够 3 个就调用一次摘要模型，压成不超过 400 字的 `memory.summary` 存进 `session.json`，同时记下 `throughTurn`。摘要失败会沿用旧摘要，不会让行动失败。
+- **不泄底自检**：每轮输出后，用其他角色的秘密、尚未发现的线索、未触发的结局原文短句逐字比对叙述与台词。命中会先让模型带着「哪些内容不能说」重写一次；仍命中则返回 502 `DM_LEAK_BLOCKED`，这一回合不落盘。命中记录写到 `studio/sessions/<id>/guard.jsonl`，重写后通过的事件带 `guard: { retried, blockedHits }`。
+- 自检只做逐字匹配，抓不到改写与暗示；它挡的是「把提示词里的秘密整句复述出来」这种最常见泄露，不是语义审查。
+
+### 边界与已知取舍
+
+- **AI 不直接写 `workspace/`、`studio/cards/`、`studio/playbooks/`。** 剧本必须由人点「接受」落盘；运行时只自动写 `studio/sessions/`。
+- 单机单人；没有数据库、云同步与多人。本地文件仍是唯一真相。
+- 本切片用非流式 JSON 调用（`response_format: json_object`）保证可解析；未配 Key 返回 503，已有两个任务在跑时返回 429。
+- 游玩产物回写只做了「提取设定卡」MVP：草稿回到卡片流，仍需人工勾选保存；回写正文、playbook 与故事板关系尚未做。
 
 ## 环境要求
 
@@ -267,38 +368,34 @@ node scripts/call-ai-extract.cjs --examples-only --align-only
 
 注入读取顺序：
 
-1. `workspace/style.md`：人工强制覆盖说明，优先级最高；该文件会出现在左栏文件列表里。
-2. `style/style.md` + `style/examples.md`：自动提取结果。
+1. 当前选中的文风（`style-profiles/<id>/style.md` + `examples.md`）
+2. `workspace/style.md`：人工强制覆盖说明；该文件会出现在左栏文件列表里
+3. `style/style.md` + `style/examples.md`：自动提取结果
 
-多套文风（悬疑、科幻等）的目录规划与切换流程见 `styles/README.md`。
+顶栏「文风」下拉框直接切换；选择写进 `studio/style.json`，下一次生成立即生效。「默认」= 第 2、3 层；选中具体 profile 后不再读 `workspace/style.md`，避免误以为切换没生效。目录与新增方式见 `style-profiles/README.md`。
 
-后端先用 `stat` 取 mtime 与 size 构造缓存 key，命中就直接返回，不会重复读正文；编辑上述文件后无需重启。`GET /api/style` 可预览实际注入的完整文本、字符数与来源。注入预算由 `STYLE_MAX_CHARS` 控制（默认 2500 字符），超出按段落边界截断。`style/` 目录缺失、文件为空或读取失败时静默回退到基础提示词，生成接口不会报错。
+后端先用 `stat` 取 mtime 与 size 构造缓存 key，命中就直接返回，不会重复读正文；编辑上述文件后无需重启。`GET /api/style` 可预览实际注入的完整文本、字符数与来源，`GET /api/style/profiles` 返回可用文风列表。注入预算由 `STYLE_MAX_CHARS` 控制（默认 2500 字符），超出按段落边界截断。`style/` 目录缺失、文件为空或读取失败时静默回退到基础提示词，生成接口不会报错；选中的 profile 被删空时回落到默认，并在 `/api/style` 里标记 `profileFallback`。
 
 `style/baseline.json` 只保留平均句长与对白比例两个锚点，用于未来的防漂移测试，不参与写作指导。`scripts/analyze-style.cjs` 的对白统计同时识别直双引号 `"..."`、中文弯引号 `“...”` 与直角引号 `「...」`，换引号风格不会让对白比例归零。
 
-## 工作模式
+## 生成：不再有模式选择
 
-生成策略按模式解耦，不再是全局硬编码。前端右上角的【工作模式】下拉框决定本次请求用哪套 Prompt，选择会记在 `localStorage`。
+2026-12 的重构去掉了「文学重构 / 通用润色 / 提纲续写 / 学术改写」四种工作模式。原因不是它们没用，而是它们要求用户每次生成前先做一次与「人物之间发生了什么」无关的抽象选择，主工作区因此变得难以理解。
 
-| 模式 | id | 注入个人文风 | 注入四维重构法则 | 适用场景 |
-| --- | --- | --- | --- | --- |
-| 文学重构 | `literary` | 是 | 是 | 按目标文风重写小说、散文段落 |
-| 通用润色 | `polish` | 否 | 否 | 只修语病、冗余与标点，保留作者原声 |
-| 提纲续写 | `outline` | 是 | 否 | 把提纲或半成品扩写成连贯正文 |
-| 学术改写 | `academic` | 否 | 否 | 改为客观书面语，数字与引用原样保留 |
+现在只有一条生成链路，行为由你写下的指令决定：
 
-只有 `literary` 会叠加四维法则。`polish` 明确禁止“情绪降维”：原句的“心头猛地一跳”这类直白表达必须原样保留，只修语病。`academic` 要求数字的书写形式也保持一致（原文写“百分之三十”就不得改成“30%”）。`polish` 与 `academic` 完全不读 `style/`，避免用他人文风覆盖作者自己的语体。
+- 指令留空或写「更克制」「收紧一点」→ 按**改写**处理：剥离事实骨架，按目标文风重写，不做同义词替换。
+- 指令写「扩写」「接着写」「把刚才的讨论写成一场戏」→ 按**扩写**处理：沿用人物设定补足场景与因果，不新增设定之外的主要人物。
+- 个人文风始终注入（`workspace/style.md` > `style/style.md` + `style/examples.md`），不再有「哪些模式不读文风」的分支。
 
-四维法则本身也做了去模板化：规则 3 不再列举“心头猛跳、呼吸一滞、耳根发热”这类具体反应，改为要求载体由人物性格与场景决定，不得套用固定句式。
-
-请求体缺省 `mode` 时按 `literary` 处理，兼容旧客户端；显式传了未定义的值返回 400 `INVALID_MODE`，不做静默降级。
+故事板的「写一段」走单独的 `POST /api/ai/expand`：它不替换选区，产物只回到可编辑文本框，由人决定改不改、追加到哪一章。人物档案里的「关联章节」可以直接点回写作区；扩写时还能选一章作为上文参考，只取结尾 1500 字。
 
 ## 候选区
 
 - **智能贴底**：生成过程中，只有当前视图距底部不足 36px 时才自动跟随；用户向上翻看时保持原位，不把人拽回底部。
 - **差异优先**：生成结束后默认显示差异视图——插入绿底、删除红底加删除线，顶部一行「改动 N 处 · +X / −Y 字」。点生成就是为了看改了哪里，不需要再点一下才亮。差异是**只读**的，右侧「编辑」按钮随时切回可改的文本域。
 - **可编辑**：切到编辑态后直接改写、补写被截断的结尾，改完再点「接受并写入」。写入的永远是屏幕上这一版文本——差异视图不参与写盘，只是预览。
-- **来源可辨**：候选区记录它是由哪个模式生成的。生成后切换模式只会影响下一次生成，标签会提示「下方候选由「X」生成」，避免误以为已经按新模式重跑。
+- **来源可辨**：候选区只是内存里的草稿，刷新或丢弃就消失；只有点「接受并写入」才落盘。生成行为由指令决定，不再有模式标签。
 - **算得动**：中文按字、西文按词切分，Myers O(ND)，先剥公共前后缀。改得面目全非时依次退回按行、整段替换，并在统计行标注「按行 / 整段替换」——宁可粗一点，不卡界面。
 
 ## 版本历史与并发防护
@@ -346,6 +443,9 @@ workspace/.history/<完整文件名>/
 - [ ] `curl.exe -i "http://127.0.0.1:8787/api/files/..%2F..%2Fpackage.json"` 返回 400 `INVALID_NAME`
 - [ ] 临时清空 `DEEPSEEK_API_KEY` 并重启，生成返回 503 `NO_API_KEY`，右栏有黄色提示
 - [ ] `Invoke-RestMethod http://127.0.0.1:8787/api/style` 返回 `enabled: true`，`files` 含 `style/style.md` 与 `style/examples.md`
+- [ ] 顶栏「文风」列出「默认 / 冷硬悬疑 / 轻快日常」；切换后 `studio/style.json` 更新，下一次生成的 `/api/style` 指向 `style-profiles/<id>/`
+- [ ] 切到「冷硬悬疑」后生成一段，句式明显变短；切回「默认」恢复原训练文风
+- [ ] 选中的文风目录被删空后，`/api/style` 标记 `profileFallback: true` 并回落到默认，生成不报错
 - [ ] 生成结果带有参考文风（短句节奏、具体动作、克制反讽），且不出现示例里的人名或整句照抄
 - [ ] 临时把 `style` 目录改名后，`/api/style` 返回 `enabled: false`，生成仍能正常流式完成
 - [ ] 浏览器 DevTools 的 Network 面板中，生成请求体不含 `sk-`，只有选区、上下文与指令
@@ -363,11 +463,18 @@ workspace/.history/<完整文件名>/
 - [ ] 生成结果被模型截断时，右栏出现「生成中断」红色提示，候选仍可接受
 - [ ] 后端连续 60 秒无增量时，生成以 `TIMEOUT` 错误结束，而不是无限等待
 - [ ] `GET /api/files` 与左栏都不出现 `.history` 里的文件
+- [ ] 左栏文件行悬停出现「✎ / 删」两个按钮；点「删」确认后，文件移进 `workspace/.trash/`，历史目录一起搬走
+- [ ] 删除正文后，原来勾着这一章的卡片上不再有这条章节引用；删的若是当前打开文件，编辑器自动打开下一份或清空
 - [ ] 请求 `/api/files/..%2F..%2Fpackage.json/history` 返回 400，伪造快照名返回 400
-- [ ] 右上角四种工作模式可切换，刷新页面后仍停在上次选择
-- [ ] 同一段情绪文字在「文学重构」下被改写成具体反应；在「通用润色」下保留原句式与情绪强度，只修语病
-- [ ] 「通用润色」「学术改写」的请求不会读取 `style/`（临时改坏 `style/style.md` 也不影响这两个模式）
-- [ ] 传 `{ "mode": "nonsense" }` 返回 400 `INVALID_MODE`
+- [ ] 顶栏只有「写作 / 故事板 / 开局」，没有「工作模式」下拉框
+- [ ] 故事板的节点来自卡片；拖动节点后右上角出现「保存关系」，保存后刷新页面位置仍在
+- [ ] 关系写进 `studio/storyboard.json`；删掉一张卡后重载，页面提示「指向已删除角色」，保存时这些关系被清理并报出数量
+- [ ] 故事板右侧选中人物后同时有「编辑卡」与「删除」；删除确认后节点与该人物的连线一起从图上消失
+- [ ] 故事板选人物 →「和 AI 探讨」：输入框预填人物与直接关系，只预填、不自动发送
+- [ ] 「写一段剧情」生成后可当场修改；只有点「追加到章末」才写入正文，且追加到写作区当前打开的那一章时会提示未保存修改
+- [ ] 故事板人物档案里的「关联章节」可点击，点了会切回写作区并打开该章
+- [ ] 人物档案有正文时，「写一段剧情」会带上档案摘录；选择「参考上文」后会额外带上该章结尾 1500 字
+- [ ] 旧客户端多传 `mode` 时被忽略，生成行为只由选区与指令决定
 - [ ] 生成时向上翻看候选区不被拉回底部；停在底部时继续自动跟随
 - [ ] 生成结束后可直接在右栏改字，再点「接受并写入」，磁盘内容与屏幕一致
 - [ ] 生成结束后候选区**默认**就是差异视图：改一个字只亮那一个字，删掉的句子带删除线，顶部有「改动 N 处 · +X / −Y 字」
@@ -383,9 +490,15 @@ workspace/.history/<完整文件名>/
 - [ ] 任务跑着时把 `server/src/index.ts` 存一下（触发 `tsx` 热重载），重开页面该任务显示「上次被中断」而不是「检查中」，带错误原因与 `重试`
 - [ ] 在 AI 回答里划一句「口癖：常用否定短语，只在不耐烦时用」，松手后选区右下出现「存为卡片 · N 字」，点开表单：名称 `口癖`、角色 `设定`、一句话设定是原句、正传为空
 - [ ] 在你自己（用户）的气泡里划词、跨两条回答一起划、生成过程中划词，都不出浮标
-- [ ] 划选方法论（带【一、二、】或「写法/示例/关键」）后存卡：一句话设定**是空的**，表单顶部说明为什么，全文落在正传里
+- [ ] 划选方法论（带【一、二、】、`1. / 2. / 3.` 编号或「写法/示例/关键」）后存卡：一句话设定**是空的**，表单顶部说明为什么，全文落在正传里
 - [ ] 鼠标离开气泡后「整段存卡」消失，移回来才出现；点它打开的是同一张覆盖层表单，能选章节
 - [ ] 存完左栏卡片流立刻出现这张卡，`studio/cards/<名字>.md` 的 front-matter 四字段齐全
+- [ ] 在正文里选中一段，点顶部「存为卡片」：名称与一句话设定已预填，并默认关联当前章
+- [ ] 新建卡只填「名称 + 一句话设定」即可保存；角色默认「设定」，「补充档案」默认收起
+- [ ] 保存后自动勾选新卡；已带满 3 张时状态栏明确说明这次没有自动勾选
+- [ ] 卡片表单有未保存改动时，点遮罩、按 `Esc` 或点取消都会先确认
+- [ ] 编辑卡不改名直接点「另存为新卡」，会自动加「·副本」而不是必然撞重名
+- [ ] 卡片流里已有卡但一张未勾时，顶部出现一行「勾一张卡，下一次生成会带上它」的提示
 - [ ] 探讨输入框上方有「深度思考」开关，默认关；打开后刷新页面仍是开（localStorage `writing.chatThinking`）
 - [ ] 开着深度思考发一句：气泡上方出现「思考过程 · N 字」灰字，默认折叠；展开只有灰字，正文一个字不多不少
 - [ ] 开着思考时对这条回答划词/整段存卡：进表单的仍然只有正文，思考内容一个字都带不进去
@@ -394,13 +507,31 @@ workspace/.history/<完整文件名>/
 - [ ] 排队/运行中点 `取消`，任务在 2 秒内变成 `cancelled`，且不产生报告
 - [ ] 正在生成改写时提交推演：任务停在「排队中」，改写结束后才开始跑（批处理让位交互）
 - [ ] `studio/jobs/`、`studio/.inbox/`、`studio/reports/` 均不在 `git status` 里
+- [ ] 顶栏「开局」打开覆盖层；空库时显示引导；`Esc` 关闭不会顺手退出专注模式
+- [ ] 走完五步生成草稿，预览期间 `studio/playbooks/` 不新增任何文件；点「接受并保存」后才出现 `<id>/playbook.json` 与 `playbook.md`
+- [ ] 草稿少于 3 个场景或少于 2 个结局时返回 502 `AI_INCOMPLETE`，不会把半成品存下来
+- [ ] 接受后选角开局：`studio/sessions/<id>/` 出现 `session.json`、`events.jsonl`、`transcript.md`
+- [ ] 行动成功一轮后 `turn` +1、逐字稿追加，刷新页面仍能续上
+- [ ] 回滚上一回合后状态回到行动前，`events.jsonl` 最后一行被移除，逐字稿同步
+- [ ] 模型输出不是 JSON 时返回 502 `DM_BAD_OUTPUT`，会话状态与事件流都不变
+- [ ] 长局超过 9 回合后 `session.json` 出现 `memory.summary` 与 `throughTurn`；后续回合仍能引用早期线索与关系
+- [ ] 主持人的叙述整句复述他角色秘密 / 未发现线索时，先自动重写一次；仍命中返回 502 `DM_LEAK_BLOCKED`，`guard.jsonl` 有记录，状态与事件流不变
+- [ ] 故事桌点「提取设定卡」：弹层出现 1–4 张可编辑草稿，此时 `studio/cards/` 不新增文件；勾选保存后对应卡片才出现，未勾选的随关闭丢弃
+- [ ] 会话列表「删除」把目录移进 `studio/sessions/.trash/`，列表不再显示，剧本与卡片不受影响
+- [ ] 未配 Key 时生成草稿与行动返回 503 `NO_API_KEY`；已有两个任务在跑时返回 429 `BUSY`
+- [ ] 删除剧本只移进 `studio/playbooks/.trash/`；已有对局记录保留，但打开会明确提示剧本不存在
+- [ ] 编辑已保存剧本后 id 不变，`.history/` 出现旧版本；正在玩的会话仍指向同一场景 / 角色，角色改名会反映到故事桌
+- [ ] 剧本被删除后，会话列表标记「剧本已删除」、继续按钮禁用，逐字稿仍可导出
+- [ ] 双击 `start.bat` 或在 PowerShell 运行 `.\start.ps1` 能完成依赖检查并启动前后端；`-Prod` 能构建后以 8787 单端口启动
 
 ## 接口约定
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/health` | 健康状态、模型名、是否已配置 Key、当前风格注入摘要 |
-| GET | `/api/style` | 预览实际注入的风格文本、字符数、来源与预算 |
+| GET | `/api/style` | 预览实际注入的风格文本、字符数、来源、当前 profile 与预算 |
+| GET | `/api/style/profiles` | 可用文风列表：默认文风、各 profile 的字数与文件是否存在、当前激活项 |
+| PUT | `/api/style/active` | body `{ "id": "冷硬悬疑" }`；只写 `studio/style.json`，下一次生成立即生效；不存在的目录返回 400 `PROFILE_NOT_FOUND` |
 | GET | `/api/files` | 列出 `workspace/` 下的 `.md`，按 mtime 倒序 |
 | GET | `/api/outline` | 只读大纲：各章标题结构与字数，按章节序号排序；不写盘、不缓存 |
 | GET | `/api/cards` | 卡片列表，按 主角→配角→设定→其他 分组排序 |
@@ -417,7 +548,11 @@ workspace/.history/<完整文件名>/
 | GET | `/api/files/:name/history/:snapshot` | 读取单个快照，供预览，返回 `{ name, snapshot, content, size, mtime }` |
 | POST | `/api/files/:name/restore` | body `{ "snapshot": "..." }`；先备份当前正文，再恢复到指定快照，返回 `restoredFrom` 与 `backup` |
 | POST | `/api/files/:name/rename` | 改名，body `{ "newName": "新名字.md", "expectedMtime": "...", "force": false }`；只搬文件不动内容，顺带搬历史目录（连快照前缀一起改）、迁移所有卡片里的 `chapters`；返回 `{ name, mtime, history, cards: { updated, skipped } }`；目标已存在 409 `FILE_EXISTS`，mtime 不匹配 409 `FILE_CONFLICT` |
-| POST | `/api/ai/generate` | SSE 流式生成，body `{ mode, selection, before, after, instruction, file, cards? }`；`mode` 缺省按 `literary` 处理，`cards` 是前端带上来的卡片内容（最多 3 张）；**`thinking: true` 一律 400 `THINKING_NOT_ALLOWED`**，候选区只收最终正文 |
+| DELETE | `/api/files/:name` | 删除正文：移进 `workspace/.trash/`，历史目录一起搬走，并摘掉所有卡片里的该章节引用；返回 `{ trashedTo, history, cards: { updated, skipped } }`，不物理删除 |
+| POST | `/api/ai/generate` | SSE 流式改写 / 扩写，body `{ selection, before, after, instruction, file, cards? }`；`cards` 是前端带上来的卡片内容（最多 3 张）；是否扩写由 `instruction` 决定；**`thinking: true` 一律 400 `THINKING_NOT_ALLOWED`**，候选区只收最终正文 |
+| POST | `/api/ai/expand` | SSE 故事板扩写，body `{ instruction, context?, cards? }`；产物只回到前端文本框，不替换选区、不写盘；`instruction` 必填（≤2000 字） |
+| GET | `/api/storyboard` | 故事板：`{ version, updatedAt, nodes, edges, missing, warning }`；`nodes` 是卡片文件名到归一化坐标，`edges` 是带标签、强度与备注的关系 |
+| PUT | `/api/storyboard` | 保存故事板 `{ nodes, edges }`；只接受当前存在的卡片，未知人物与自环关系会被丢弃并在 `dropped` 中报数 |
 | POST | `/api/ai/chat` | SSE 多轮探讨，body `{ messages, contextKind, contextText, file, cards?, thinking?, effort? }`；`cards` 与生成注入同一批（最多 3 张）；`thinking` 不传走普通模型、传布尔值走思考模型；帧序 `meta → (reasoning* \| delta*)* → (truncated) → done`，`meta` 带卡片张数与 `model`/`thinking` |
 | GET | `/api/jobs` | 推演任务列表（最新 50 个），按 `createdAt` 倒序；任务记录在 `studio/jobs/<jobId>.json` |
 | POST | `/api/jobs` | 对一章正文发起检查，body `{ "file": "第一章 起风.md" }`；只查 `chapters` 命中这一章的卡片，一张都没有返回 400 `NO_CARDS`；未完成任务的硬上限 10，超了 429 `JOB_QUEUE_FULL` |
@@ -425,6 +560,20 @@ workspace/.history/<完整文件名>/
 | GET | `/api/inbox` | 待审报告列表（最新 100 份），读 front-matter 得到 `kind / title / summary / cards / generatedAt` |
 | GET | `/api/inbox/:name` | 读取单份报告，返回 `{ item, content }`（`content` 已剥掉 front-matter） |
 | POST | `/api/inbox/:name/archive` | 已读归档：把文件从 `studio/.inbox/` 移到 `studio/reports/`，返回 `archivedTo`；**不删除** |
+| GET | `/api/playbooks` | 剧本列表（id / 标题 / 题材 / 人数 / 时长 / 场景数 / 结局数），按更新时间倒序 |
+| POST | `/api/playbooks/draft` | 生成开局草稿 `{ genre, tone, players, durationMinutes, wantRole, taboo }`；只回草稿，不写盘；不足 3 场景或 2 结局返回 502 `AI_INCOMPLETE` |
+| POST | `/api/playbooks` | 接受草稿并落盘，body `{ playbook }`；服务端分配 id，写 `playbook.json` + `playbook.md` |
+| PUT | `/api/playbooks/:id` | 编辑已保存剧本；id 与角色/场景/线索编号保持不变，旧 JSON 进 `.history/`，返回 `playbook` 与 `snapshot` |
+| GET | `/api/playbooks/:id` | 读取完整剧本（含角色秘密、线索、结局与主持人守则） |
+| DELETE | `/api/playbooks/:id` | 软删：移进 `studio/playbooks/.trash/`，返回 `trashedTo` |
+| GET | `/api/sessions` | 对局列表（剧本 / 玩家角色 / 回合数 / 是否结束 / 剧本是否还在），按更新时间倒序 |
+| POST | `/api/sessions` | 开局 `{ playbookId, castId }`，返回 `{ session, playbook, events: [] }` |
+| GET | `/api/sessions/:id` | 读取当前状态、剧本与完整事件流；刷新续玩靠它 |
+| POST | `/api/sessions/:id/act` | 一回合 `{ action }`（≤2000 字）；主持人 JSON 输出经白名单合并后原子写盘，返回 `{ session, playbook, event }`；命中泄底自检时自动重写一次，仍失败返回 502 `DM_LEAK_BLOCKED` 且不落盘 |
+| POST | `/api/sessions/:id/rollback` | 回滚上一回合：恢复 `stateBefore`、删掉最后一行事件、重写逐字稿 |
+| GET | `/api/sessions/:id/transcript` | 读取逐字稿 Markdown；文件缺失时按事件流重建 |
+| POST | `/api/sessions/:id/extract` | 从本局逐字稿提炼设定卡草稿（最多 4 张），返回 `{ cards: [{ name, role, summary, body }], usage }`；**不写盘**，入库仍由前端逐张调用 `POST /api/cards`；没有回合返回 409 `SESSION_EMPTY`，截断 / 非 JSON 返回 502 |
+| DELETE | `/api/sessions/:id` | 软删：整个会话目录移进 `studio/sessions/.trash/`，返回 `trashedTo`；不删除剧本与卡片 |
 
 SSE 帧格式：
 
@@ -454,7 +603,11 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 | `FILE_NOT_FOUND` | 404 | 文件不存在 |
 | `FILE_EXISTS` | 409 | 新建时同名文件已存在 |
 | `FILE_CONFLICT` | 409 | PUT 的 `expectedMtime` 与磁盘当前 mtime 不一致，确认后才允许 `force: true` |
-| `INVALID_MODE` | 400 | 请求体带了未定义的工作模式 |
+| `EMPTY_INSTRUCTION` | 400 | 故事板扩写缺少剧情说明 |
+| `INSTRUCTION_TOO_LARGE` | 413 | 剧情说明超过 2000 字符 |
+| `INVALID_STORYBOARD` | 400 | 故事板请求体不是对象 |
+| `TOO_MANY_EDGES` | 413 | 关系超过 2000 条 |
+| `STORYBOARD_TOO_LARGE` | 413 | 故事板序列化后超过 512KB |
 | `BUSY` | 429 | 已有 2 条生成/探讨流在跑；带 `Retry-After: 3`，不排队 |
 | `THINKING_NOT_ALLOWED` | 400 | 正文生成不接受 `thinking: true`。要推理去探讨区或推演舱，候选区只收最终正文 |
 | `THINKING_EXHAUSTED` | 502 | 思考把 `max_tokens` 吃完、正文 0 字。不是"截断"，是"没开始写"——调低思考强度或关掉再试 |
@@ -499,7 +652,7 @@ data: {"type":"error","code":"INSUFFICIENT_BALANCE","message":"..."}
 4. **文件名白名单。** 只接受 `workspace/` 下单层 `.md`；含路径分隔符、盘符、`..`、Windows 保留名（`CON`、`PRN`、`AUX`、`NUL`、`COM1-9`、`LPT1-9`）的一律 400，且 `resolve` 后再做一次相对路径逃逸检查。
 5. **不伪造风格数据。** `style/` 下的分析、示例与锚点必须由 `scripts/call-ai-extract.cjs` / `scripts/analyze-style.cjs` 从真实原文生成，不得手写、编造；示例必须经原文逐字对齐校验后才可注入。
 6. **不做系统级安装。** 不装 Rust、MSVC、Android SDK 或全局 npm 包；不运行 `cargo`、`node-gyp`、`cmake`。依赖需要编译就换方案。
-7. **模式互不污染。** 四维重构法则只属于 `literary`，不得重新变成全局注入；`polish` 与 `academic` 不得读取 `style/`。新增模式时在 `services/prompts.ts` 里独立声明它的 `useFourDimensions` 与 `useStyle`，不要在公共底座里塞单模式规则。
+7. **一条生成链路，关系只有人点保存才落盘。** 不为任何单一次生成重新引入模式分支；改写与扩写由指令决定，个人文风始终注入。故事板只能写 `studio/storyboard.json`，`PUT` 必须过滤掉不存在的卡片、自环与重复关系；它不得写正文、不得写卡片。
 
 ## 数据与备份
 
@@ -540,6 +693,8 @@ Key 无效或账户余额不足，分别对应 `AUTH_FAILED` / `INSUFFICIENT_BAL
 
 ## 本切片未包含
 
+- **可玩的故事**：对话式开局、AI 主持人、会话状态、用户角色与实时影响（方向与分期见 `docs/roadmap.md`）
+- 多用户联机、语音房与云端同步
 - 长上下文记忆、分块索引与检索
 - 防抄袭、相似度检测、引用溯源
 - 多标签页、全文搜索、历史版本差异对比
@@ -548,7 +703,10 @@ Key 无效或账户余额不足，分别对应 `AUTH_FAILED` / `INSUFFICIENT_BAL
 
 ## 下一步
 
-1. 记忆层：正文分块与检索，为长文提供相关上下文，而不是简单的前后 2000 字截断。
-2. 校对层：查重与引用检查，先做本地相似段落提示，再考虑外部检索。
-3. 模式层：允许用户自定义模式（提示词模板存本地文件），而不只是内置四种。
-4. 壳层：在 Web 版本稳定后，用 Electron 或 Tauri 加载本地服务，保持现有 API 与路径不变。
+1. **卡片闭环继续减步骤**：角色/状态语义、卡片合并与重命名、从正文批量抽卡；先把「建卡 → 用卡」变成一条不需要教程的路。
+2. **对话式开局**：3–5 轮问答生成 playbook 草稿（世界 / 角色 / 场景 / 线索 / 结局），每个产物先预览再接受落盘。
+3. **单局可玩**：AI 主持人 + 会话状态 + 用户角色 + 回滚，先跑通一局 20–30 分钟的剧本杀。
+4. **定制层**：`studio/packs/`、Prompt 模板、卡片字段扩展；换题材只换文件，不改代码。
+5. 记忆层：正文分块与检索，为长文提供相关上下文，而不是简单的前后 2000 字截断。
+6. 校对层：查重与引用检查，先做本地相似段落提示，再考虑外部检索。
+7. 壳层：在 Web 版本稳定后，用 Electron 或 Tauri 加载本地服务，保持现有 API 与路径不变。
